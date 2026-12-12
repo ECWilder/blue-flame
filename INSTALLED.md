@@ -15,7 +15,36 @@ phone is running and what we have ready for it.
 
 ## Built and available (not yet installed)
 
-### v4.0.0 fork debug — current, 2026-12-03
+### v5.0.0 fork debug — current, 2026-12-12
+
+- **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
+  alongside the production app, does not overwrite it)
+- **Upstream base:** v5.0.0 (new-chat / token-usage / daily-activity /
+  system-stats / session-activity home-screen widgets, MCP + toolset quick
+  toggles in the chat overflow, `include_unconfigured` model-catalog toggle,
+  custom theme editor for everyone, gateway-stored bot avatars, hosted-room
+  scroll fixes, self-hosted UnifiedPush relay script)
+- **Built from:** this fork, `main` at `ad00dfe5` (Merge tag `v5.0.0`)
+- **Build:** GitHub Actions run `49027274305`, `Fork Debug Build`, conclusion
+  `success` (5 min)
+- **APK:** `app-debug.apk`, 49,489,118 bytes, sha256
+  `52a67529608ddb6f8d312c59f11fbb6ff224f4b57d93f81ae3eaa162b71ba093`,
+  21 DEX files, v2 signature (committed debug keystore). Verified by parsing the
+  APK bytes: `APK Sig Block 42` present, manifest contains
+  `com.m57.hermescontrol.dev`, and `NewChatWidget` + `TokenUsageWidget` are in
+  the DEX (proves v5 compiled in, not merely merged).
+- **Release asset (verified HTTP 200, downloaded and re-hashed to the same
+  sha256):**
+  https://github.com/Septa-Serpenta-Seraph/hermes-mobile/releases/download/v5.0.0-fork-release/app-debug.apk
+- **Release page:**
+  https://github.com/Septa-Serpenta-Seraph/hermes-mobile/releases/tag/v5.0.0-fork-release
+- **Review notes:** permissions byte-identical to v4.0.0 (nothing added or
+  removed); new manifest surface is five widget receivers plus settings
+  activities, all `exported="false"`; no new hardcoded endpoints; no
+  `productFlavors`, so `assembleDebug` stays unambiguous.
+- **Rollback:** `v4.0.0-fork-debug` asset remains published.
+
+### v4.0.0 fork debug — previous, 2026-12-03
 
 - **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
   alongside the production app, does not overwrite it)
