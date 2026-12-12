@@ -3,9 +3,16 @@ package com.m57.hermescontrol.data.ws.contract
 import com.m57.hermescontrol.data.model.AccountUsageResponse
 import com.m57.hermescontrol.data.ws.HermesWsClient
 import com.m57.hermescontrol.data.ws.HostedApproveReceipt
+import com.m57.hermescontrol.data.ws.HostedAttachmentBytes
+import com.m57.hermescontrol.data.ws.HostedAttachmentReceipt
 import com.m57.hermescontrol.data.ws.HostedCapabilitiesWire
 import com.m57.hermescontrol.data.ws.HostedContextReceipt
+import com.m57.hermescontrol.data.ws.HostedContinueReceipt
+import com.m57.hermescontrol.data.ws.HostedCreateReceipt
+import com.m57.hermescontrol.data.ws.HostedDisbandReceipt
 import com.m57.hermescontrol.data.ws.HostedLogPage
+import com.m57.hermescontrol.data.ws.HostedMembersUpdateReceipt
+import com.m57.hermescontrol.data.ws.HostedRenameReceipt
 import com.m57.hermescontrol.data.ws.HostedRetryReceipt
 import com.m57.hermescontrol.data.ws.HostedRoomList
 import com.m57.hermescontrol.data.ws.HostedRoomSnapshot
@@ -34,6 +41,12 @@ interface TypedRpcCaller {
         method: RpcMethod<P, R>,
         params: P,
     ): R
+
+    suspend fun <P, R> call(
+        method: RpcMethod<P, R>,
+        params: P,
+        timeoutMs: Long,
+    ): R = call(method, params)
 }
 
 object HermesRpcCaller : TypedRpcCaller {
@@ -41,6 +54,12 @@ object HermesRpcCaller : TypedRpcCaller {
         method: RpcMethod<P, R>,
         params: P,
     ): R = HermesWsClient.call(method, params)
+
+    override suspend fun <P, R> call(
+        method: RpcMethod<P, R>,
+        params: P,
+        timeoutMs: Long,
+    ): R = HermesWsClient.call(method, params, timeoutMs = timeoutMs)
 }
 
 object RpcMethods {
@@ -199,6 +218,14 @@ object RpcMethods {
             PromptBtwResult.serializer(),
         )
 
+    /** Session-authority only: releases the queue a Stop held. */
+    val PROMPT_RESUME_QUEUE: RpcMethod<SessionIdParams, JsonElement> =
+        RpcMethod(
+            WsMethods.PROMPT_RESUME_QUEUE,
+            SessionIdParams.serializer(),
+            JsonElement.serializer(),
+        )
+
     // Passthrough JsonElement results: callers keep their existing legacy parsers.
     val APPROVAL_PENDING: RpcMethod<ApprovalPendingParams, JsonElement> =
         RpcMethod(
@@ -307,6 +334,13 @@ object RpcMethods {
             WsMethods.VAULT_LOCK,
             VaultLockParams.serializer(),
             JsonElement.serializer(),
+        )
+
+    val VAULT_UPDATE: RpcMethod<VaultUpdateParams, VaultUpdateResult> =
+        RpcMethod(
+            WsMethods.VAULT_UPDATE,
+            VaultUpdateParams.serializer(),
+            VaultUpdateResult.serializer(),
         )
 
     // Passthrough JsonElement results: callers keep their existing legacy parsers.
@@ -554,6 +588,20 @@ object RpcMethods {
             JsonElement.serializer(),
         )
 
+    val PROFILES_SET_ASSET: RpcMethod<ProfilesSetAssetParams, JsonElement> =
+        RpcMethod(
+            WsMethods.PROFILES_SET_ASSET,
+            ProfilesSetAssetParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val PROFILES_GET_ASSET: RpcMethod<ProfilesGetAssetParams, ProfilesGetAssetResult> =
+        RpcMethod(
+            WsMethods.PROFILES_GET_ASSET,
+            ProfilesGetAssetParams.serializer(),
+            ProfilesGetAssetResult.serializer(),
+        )
+
     // Passthrough JsonElement results: callers keep their existing legacy decoders.
     val CONFIG_SET: RpcMethod<ConfigSetParams, JsonElement> =
         RpcMethod(
@@ -584,6 +632,13 @@ object RpcMethods {
             WsMethods.CLIENT_CAPABILITIES,
             ClientCapabilitiesParams.serializer(),
             JsonElement.serializer(),
+        )
+
+    val CLIENT_HELLO: RpcMethod<ClientHelloParams, SessionResumedResult> =
+        RpcMethod(
+            WsMethods.CLIENT_HELLO,
+            ClientHelloParams.serializer(),
+            SessionResumedResult.serializer(),
         )
 
     val CLIENT_ACTIVITY: RpcMethod<ClientActivityParams, JsonElement> =
@@ -647,6 +702,48 @@ object RpcMethods {
             HostedRoomList.serializer(),
         )
 
+    val GROUPS_CREATE: RpcMethod<HostedCreateParams, HostedCreateReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_CREATE,
+            HostedCreateParams.serializer(),
+            HostedCreateReceipt.serializer(),
+        )
+
+    val GROUPS_DISBAND: RpcMethod<HostedDisbandParams, HostedDisbandReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_DISBAND,
+            HostedDisbandParams.serializer(),
+            HostedDisbandReceipt.serializer(),
+        )
+
+    val GROUPS_RENAME: RpcMethod<HostedRenameParams, HostedRenameReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_RENAME,
+            HostedRenameParams.serializer(),
+            HostedRenameReceipt.serializer(),
+        )
+
+    val GROUPS_CONTINUE: RpcMethod<HostedContinueParams, HostedContinueReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_CONTINUE,
+            HostedContinueParams.serializer(),
+            HostedContinueReceipt.serializer(),
+        )
+
+    val GROUPS_ATTACHMENT_UPLOAD: RpcMethod<HostedAttachmentUploadParams, HostedAttachmentReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_ATTACHMENT_UPLOAD,
+            HostedAttachmentUploadParams.serializer(),
+            HostedAttachmentReceipt.serializer(),
+        )
+
+    val GROUPS_ATTACHMENT_DOWNLOAD: RpcMethod<HostedAttachmentDownloadParams, HostedAttachmentBytes> =
+        RpcMethod(
+            WsMethods.GROUPS_ATTACHMENT_DOWNLOAD,
+            HostedAttachmentDownloadParams.serializer(),
+            HostedAttachmentBytes.serializer(),
+        )
+
     val GROUPS_STATE: RpcMethod<HostedStateParams, HostedRoomSnapshot> =
         RpcMethod(
             WsMethods.GROUPS_STATE,
@@ -659,6 +756,13 @@ object RpcMethods {
             "groups.context",
             HostedContextParams.serializer(),
             HostedContextReceipt.serializer(),
+        )
+
+    val GROUPS_MEMBERS_UPDATE: RpcMethod<HostedMembersUpdateParams, HostedMembersUpdateReceipt> =
+        RpcMethod(
+            WsMethods.GROUPS_MEMBERS_UPDATE,
+            HostedMembersUpdateParams.serializer(),
+            HostedMembersUpdateReceipt.serializer(),
         )
 
     val GROUPS_LOG: RpcMethod<HostedLogParams, HostedLogPage> =
@@ -696,6 +800,120 @@ object RpcMethods {
             HostedApproveReceipt.serializer(),
         )
 
+    // ── Cron Inbox (board #1145) ────────────────────────────────────────
+    val INBOX_LIST: RpcMethod<InboxListParams, InboxListResult> =
+        RpcMethod(
+            WsMethods.INBOX_LIST,
+            InboxListParams.serializer(),
+            InboxListResult.serializer(),
+        )
+
+    val INBOX_READ: RpcMethod<InboxReadParams, InboxReadResult> =
+        RpcMethod(
+            WsMethods.INBOX_READ,
+            InboxReadParams.serializer(),
+            InboxReadResult.serializer(),
+        )
+
+    // ── Petdex companion (issue #2005) ──────────────────────────────────
+    val PET_INFO: RpcMethod<PetInfoParams, PetInfoResult> =
+        RpcMethod(
+            WsMethods.PET_INFO,
+            PetWireSerializer(PetInfoParams.serializer()),
+            PetWireSerializer(PetInfoResult.serializer()),
+        )
+
+    val PET_INFO_META: RpcMethod<EmptyParams, PetInfoMetaResult> =
+        RpcMethod(
+            WsMethods.PET_INFO_META,
+            EmptyParams.serializer(),
+            PetWireSerializer(PetInfoMetaResult.serializer()),
+        )
+
+    val PET_GALLERY: RpcMethod<PetGalleryParams, PetGalleryResult> =
+        RpcMethod(
+            WsMethods.PET_GALLERY,
+            PetWireSerializer(PetGalleryParams.serializer()),
+            PetWireSerializer(PetGalleryResult.serializer()),
+        )
+
+    val PET_SELECT: RpcMethod<PetSlugParams, PetSlugResult> =
+        RpcMethod(
+            WsMethods.PET_SELECT,
+            PetWireSerializer(PetSlugParams.serializer()),
+            PetWireSerializer(PetSlugResult.serializer()),
+        )
+
+    val PET_REMOVE: RpcMethod<PetSlugParams, PetSlugResult> =
+        RpcMethod(
+            WsMethods.PET_REMOVE,
+            PetWireSerializer(PetSlugParams.serializer()),
+            PetWireSerializer(PetSlugResult.serializer()),
+        )
+
+    val PET_RENAME: RpcMethod<PetRenameParams, PetSlugResult> =
+        RpcMethod(
+            WsMethods.PET_RENAME,
+            PetWireSerializer(PetRenameParams.serializer()),
+            PetWireSerializer(PetSlugResult.serializer()),
+        )
+
+    val PET_EXPORT: RpcMethod<PetSlugParams, PetExportResult> =
+        RpcMethod(
+            WsMethods.PET_EXPORT,
+            PetWireSerializer(PetSlugParams.serializer()),
+            PetWireSerializer(PetExportResult.serializer()),
+        )
+
+    val PET_THUMB: RpcMethod<PetThumbParams, PetThumbResult> =
+        RpcMethod(
+            WsMethods.PET_THUMB,
+            PetWireSerializer(PetThumbParams.serializer()),
+            PetWireSerializer(PetThumbResult.serializer()),
+        )
+
+    val PET_DISABLE: RpcMethod<EmptyParams, PetOkResult> =
+        RpcMethod(
+            WsMethods.PET_DISABLE,
+            EmptyParams.serializer(),
+            PetWireSerializer(PetOkResult.serializer()),
+        )
+
+    val PET_SCALE: RpcMethod<PetScaleParams, PetScaleResult> =
+        RpcMethod(
+            WsMethods.PET_SCALE,
+            PetWireSerializer(PetScaleParams.serializer()),
+            PetWireSerializer(PetScaleResult.serializer()),
+        )
+
+    val PET_CANCEL: RpcMethod<PetCancelParams, PetOkResult> =
+        RpcMethod(
+            WsMethods.PET_CANCEL,
+            PetWireSerializer(PetCancelParams.serializer()),
+            PetWireSerializer(PetOkResult.serializer()),
+        )
+
+    val PET_GENERATE_STATUS: RpcMethod<EmptyParams, PetGenerateStatusResult> =
+        RpcMethod(
+            WsMethods.PET_GENERATE_STATUS,
+            EmptyParams.serializer(),
+            PetWireSerializer(PetGenerateStatusResult.serializer()),
+        )
+
+    val PET_GENERATE: RpcMethod<PetGenerateParams, PetGenerateResult> =
+        RpcMethod(
+            WsMethods.PET_GENERATE,
+            PetWireSerializer(PetGenerateParams.serializer()),
+            PetWireSerializer(PetGenerateResult.serializer()),
+        )
+
+    val PET_HATCH: RpcMethod<PetHatchParams, PetHatchResult> =
+        RpcMethod(
+            WsMethods.PET_HATCH,
+            PetWireSerializer(PetHatchParams.serializer()),
+            PetWireSerializer(PetHatchResult.serializer()),
+        )
+
     // Passthrough JsonElement results: callers keep their existing legacy decoders.
     val IMAGE_ATTACH: RpcMethod<ImageAttachParams, JsonElement> =
         RpcMethod(
@@ -729,6 +947,7 @@ object RpcMethods {
             SESSION_ARCHIVE,
             SESSION_TITLE,
             PROMPT_BTW,
+            PROMPT_RESUME_QUEUE,
             APPROVAL_PENDING,
             APPROVAL_RECEIVED,
             APPROVAL_RESPOND,
@@ -744,6 +963,7 @@ object RpcMethods {
             VAULT_SOURCE_SET,
             VAULT_UNLOCK,
             VAULT_LOCK,
+            VAULT_UPDATE,
             CONNECTORS_LIST,
             CONNECTORS_CONNECT,
             CONNECTORS_OPERATION_STATUS,
@@ -776,10 +996,13 @@ object RpcMethods {
             PROJECTS_DISCOVER_REPOS,
             PROFILES_LIST,
             PROFILES_CONFIGURE,
+            PROFILES_SET_ASSET,
+            PROFILES_GET_ASSET,
             CONFIG_SET,
             CONFIG_GET,
             MODEL_OPTIONS,
             CLIENT_CAPABILITIES,
+            CLIENT_HELLO,
             CLIENT_ACTIVITY,
             COMMANDS_CATALOG,
             COMMAND_DISPATCH,
@@ -788,13 +1011,36 @@ object RpcMethods {
             IMAGE_ATTACH_BYTES,
             GROUPS_CAPABILITIES,
             GROUPS_LIST,
+            GROUPS_CREATE,
+            GROUPS_DISBAND,
+            GROUPS_RENAME,
+            GROUPS_CONTINUE,
+            GROUPS_ATTACHMENT_UPLOAD,
+            GROUPS_ATTACHMENT_DOWNLOAD,
             GROUPS_STATE,
             GROUPS_CONTEXT,
+            GROUPS_MEMBERS_UPDATE,
             GROUPS_LOG,
             GROUPS_SEND,
             GROUPS_STOP,
             GROUPS_RETRY,
             GROUPS_APPROVE,
+            INBOX_LIST,
+            INBOX_READ,
+            PET_INFO,
+            PET_INFO_META,
+            PET_GALLERY,
+            PET_SELECT,
+            PET_REMOVE,
+            PET_RENAME,
+            PET_EXPORT,
+            PET_THUMB,
+            PET_DISABLE,
+            PET_SCALE,
+            PET_CANCEL,
+            PET_GENERATE_STATUS,
+            PET_GENERATE,
+            PET_HATCH,
             IMAGE_ATTACH,
         )
 }

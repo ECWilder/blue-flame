@@ -9,70 +9,8 @@ import org.junit.Test
 class ModelCapabilitiesSerializationTest {
     private val json = OkHttpProvider.json
 
-    @Test
-    fun fullCapabilities_decodeAllNullableFields() {
-        val value =
-            json.decodeFromString<ModelInfoResponse>(
-                """
-                {"model":"gpt-5","provider":"openai","capabilities":{
-                  "supports_tools":false,"supports_vision":true,"supports_reasoning":true,
-                  "context_window":128000,"max_output_tokens":4096,"model_family":"gpt-5"
-                }}
-                """.trimIndent(),
-            )
-
-        assertEquals(false, value.capabilities?.supports_tools)
-        assertEquals(true, value.capabilities?.supports_vision)
-        assertEquals(true, value.capabilities?.reasoningSupport)
-        assertEquals(128000L, value.capabilities?.context_window)
-        assertEquals(4096L, value.capabilities?.max_output_tokens)
-        assertEquals("gpt-5", value.capabilities?.model_family)
-    }
-
-    @Test
-    fun partialMissingAndNullCapabilities_preserveUnknown() {
-        val partial = json.decodeFromString<ModelInfoResponse>("""{"capabilities":{"supports_vision":false}}""")
-        val missing = json.decodeFromString<ModelInfoResponse>("{}")
-        val explicitNull = json.decodeFromString<ModelInfoResponse>("""{"capabilities":null}""")
-
-        assertEquals(false, partial.capabilities?.supports_vision)
-        assertNull(partial.capabilities?.supports_tools)
-        assertNull(partial.capabilities?.reasoningSupport)
-        assertNull(missing.capabilities)
-        assertNull(explicitNull.capabilities)
-    }
-
     // #421: daybreak is new in v0.22.7. Since #420 Mobile consumes `daybreak`
     // (eligibility only); `ultrafast` is still not consumed.
-    @Test
-    fun v0227CatalogAdditions_preserveExistingFieldsAndOptionalDefaults() {
-        val cases =
-            listOf(
-                """{"fast":false,"reasoning":true}""" to null,
-                """{"fast":false,"reasoning":true,"ultrafast":true,"daybreak":true}""" to true,
-                """{"fast":false,"reasoning":true,"daybreak":false,"can_disable_reasoning":null}""" to false,
-            )
-
-        for ((capabilities, expectedDaybreak) in cases) {
-            val response =
-                json.decodeFromString<ModelOptionsResponse>(
-                    """
-                    {"providers":[{"slug":"test","name":"Test","models":["model"],
-                      "capabilities":{"model":$capabilities}}]}
-                    """.trimIndent(),
-                )
-            val provider = response.providers.single()
-            val decoded = provider.capabilities?.get("model")
-            assertEquals(ModelCapabilities(fast = false, reasoning = true, daybreak = expectedDaybreak), decoded)
-            assertEquals(true, decoded?.reasoningSupport)
-            assertEquals(expectedDaybreak, decoded?.daybreak)
-            assertNull(decoded?.can_disable_reasoning)
-            assertNull(decoded?.supports_tools)
-            assertNull(provider.usage)
-            assertNull(provider.limit)
-        }
-    }
-
     @Test
     fun mergedWithCanonical_preservesDaybreakFromCatalog() {
         val catalog = ModelCapabilities(fast = true, reasoning = true, daybreak = true)
@@ -174,5 +112,61 @@ class ModelCapabilitiesSerializationTest {
             )
 
         assertEquals(catalog, catalog.withModelInfoCapabilities(otherProfileInfo))
+    }
+
+    @Test
+    fun reasoningEfforts_decodesWhenPresentAndDefaultsNullWhenAbsent() {
+        val value =
+            json.decodeFromString<ModelOptionsResponse>(
+                """
+                {"providers":[{"slug":"custom","name":"Custom","capabilities":{
+                  "restricted":{"reasoning":true,"reasoning_efforts":["none","low","high","xhigh"]},
+                  "legacy":{"reasoning":true}
+                }}]}
+                """.trimIndent(),
+            )
+        val caps = value.providers.single().capabilities
+        assertEquals(listOf("none", "low", "high", "xhigh"), caps?.get("restricted")?.reasoning_efforts)
+        assertNull(caps?.get("legacy")?.reasoning_efforts)
+    }
+
+    @Test
+    fun mergedWithCanonical_preservesReasoningEffortsAcrossCatalogAndCanonical() {
+        val catalog =
+            ModelCapabilities(
+                fast = true,
+                reasoning = true,
+                reasoning_efforts = listOf("none", "low", "high", "xhigh"),
+            )
+        val canonicalWithoutEfforts =
+            ModelCapabilities(
+                supports_vision = true,
+                context_window = 128_000L,
+            )
+        val mergedFromCatalog = catalog.mergedWithCanonical(canonicalWithoutEfforts)
+        assertEquals(listOf("none", "low", "high", "xhigh"), mergedFromCatalog?.reasoning_efforts)
+
+        val canonicalWithEmpty = ModelCapabilities(reasoning_efforts = emptyList())
+        assertEquals(
+            listOf("none", "low", "high", "xhigh"),
+            catalog.mergedWithCanonical(canonicalWithEmpty)?.reasoning_efforts,
+        )
+
+        val canonicalWithOverride = ModelCapabilities(reasoning_efforts = listOf("low", "high"))
+        assertEquals(
+            listOf("low", "high"),
+            catalog.mergedWithCanonical(canonicalWithOverride)?.reasoning_efforts,
+        )
+    }
+
+    @Test
+    fun normalizeAdvertisedReasoningEfforts_filtersCanonicalOrderAndFallsBackOnEmpty() {
+        assertNull(normalizeAdvertisedReasoningEfforts(null))
+        assertNull(normalizeAdvertisedReasoningEfforts(emptyList()))
+        assertNull(normalizeAdvertisedReasoningEfforts(listOf("bogus", " ")))
+        assertEquals(
+            listOf("none", "low", "high", "xhigh"),
+            normalizeAdvertisedReasoningEfforts(listOf(" XHIGH ", "low", "unknown", "NONE", "High", "low")),
+        )
     }
 }

@@ -1,8 +1,11 @@
 package com.m57.hermescontrol.data.ws
 
+import com.m57.hermescontrol.data.ws.contract.HostedRoomMemberInput
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Wire response from `groups.capabilities`. */
 @Serializable
@@ -15,6 +18,7 @@ data class HostedCapabilitiesWire(
     @SerialName("persistent_process") val persistentProcess: Boolean? = null,
     @SerialName("authority_gateway_id") val authorityGatewayId: String? = null,
     @SerialName("room_link") val roomLink: JsonObject? = null,
+    @SerialName("seatable_profiles") val seatableProfiles: List<String>? = null,
 )
 
 /** Domain model for hosted-room protocol capability and driver readiness. */
@@ -24,6 +28,14 @@ data class HostedCapabilities(
     val driver: Boolean,
     val maxLogLimit: Int,
     val contextSupported: Boolean = false,
+    val membersUpdateSupported: Boolean = false,
+    val createSupported: Boolean = false,
+    val disbandSupported: Boolean = false,
+    val renameSupported: Boolean = false,
+    val continueSupported: Boolean = false,
+    val attachmentsSupported: Boolean = false,
+    val seatableProfiles: List<String>? = null,
+    val idempotentSendSupported: Boolean = false,
 )
 
 /** Domain list returned by `groups.list`. */
@@ -46,6 +58,7 @@ data class HostedRoom(
     @SerialName("created_at") val createdAt: Double? = null,
     @SerialName("updated_at") val updatedAt: Double? = null,
     @SerialName("idempotent") val idempotent: Boolean? = null,
+    @SerialName("event") val event: HostedEvent? = null,
     @SerialName("members") val members: List<HostedRoomMember> = emptyList(),
 )
 
@@ -57,6 +70,109 @@ data class HostedRoomMember(
     @SerialName("handle") val handle: String? = null,
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("target") val target: JsonObject? = null,
+) {
+    val isPeer: Boolean
+        get() = (target?.get("kind") as? JsonPrimitive)?.contentOrNull == "peer"
+
+    fun toInput(): HostedRoomMemberInput =
+        HostedRoomMemberInput(
+            memberId = memberId,
+            profile = profile,
+            handle = handle,
+            displayName = displayName,
+            target = target,
+        )
+}
+
+/** Receipt for one idempotent `groups.members.update` call (matches GroupsRenameResult). */
+@Serializable
+data class HostedMembersUpdateReceipt(
+    @SerialName("room") val room: HostedRoom,
+)
+
+/** Receipt for one idempotent `groups.create` call. */
+@Serializable
+data class HostedCreateReceipt(
+    @SerialName("room") val room: HostedRoom,
+)
+
+/** Tombstone returned when a hosted room is disbanded via `groups.disband`. */
+@Serializable
+data class HostedRoomTombstone(
+    @SerialName("room_id") val roomId: String,
+    @SerialName("disbanded_at") val disbandedAt: Double,
+    @SerialName("idempotent") val idempotent: Boolean,
+    @SerialName("history_expired") val historyExpired: Boolean? = null,
+    @SerialName("event") val event: HostedEvent? = null,
+)
+
+/** Receipt for one idempotent `groups.disband` call. */
+@Serializable
+data class HostedDisbandReceipt(
+    @SerialName("tombstone") val tombstone: HostedRoomTombstone,
+)
+
+/** Receipt for one idempotent `groups.rename` call. */
+@Serializable
+data class HostedRenameReceipt(
+    @SerialName("room") val room: HostedRoom,
+)
+
+/** Receipt for one `groups.continue` call. */
+@Serializable
+data class HostedContinueReceipt(
+    @SerialName("continued") val continued: Boolean = true,
+    @SerialName("event") val event: HostedEvent,
+)
+
+/** Exact 5-field attachment manifest entry required by `groups.send` payload.attachments. */
+@Serializable
+data class HostedAttachmentManifestEntry(
+    @SerialName("attachment_id") val attachmentId: String,
+    @SerialName("kind") val kind: String,
+    @SerialName("name") val name: String,
+    @SerialName("size") val size: Long,
+    @SerialName("mime") val mime: String,
+)
+
+/** Receipt returned by `groups.attachment.upload`. */
+@Serializable
+data class HostedAttachmentReceipt(
+    @SerialName("attachment_id") val attachmentId: String,
+    @SerialName("kind") val kind: String,
+    @SerialName("name") val name: String,
+    @SerialName("size") val size: Long,
+    @SerialName("mime") val mime: String,
+    @SerialName("sha256") val sha256: String,
+    @SerialName("state") val state: String,
+    @SerialName("created_at") val createdAt: Double,
+    @SerialName("idempotent") val idempotent: Boolean,
+    @SerialName("event_id") val eventId: String? = null,
+) {
+    fun toManifestEntry(): HostedAttachmentManifestEntry =
+        HostedAttachmentManifestEntry(
+            attachmentId = attachmentId,
+            kind = kind,
+            name = name,
+            size = size,
+            mime = mime,
+        )
+}
+
+/** Response returned by `groups.attachment.download`. */
+@Serializable
+data class HostedAttachmentBytes(
+    @SerialName("attachment_id") val attachmentId: String,
+    @SerialName("kind") val kind: String,
+    @SerialName("name") val name: String,
+    @SerialName("size") val size: Long,
+    @SerialName("mime") val mime: String,
+    @SerialName("sha256") val sha256: String,
+    @SerialName("state") val state: String,
+    @SerialName("created_at") val createdAt: Double,
+    @SerialName("idempotent") val idempotent: Boolean,
+    @SerialName("event_id") val eventId: String? = null,
+    @SerialName("data_base64") val dataBase64: String,
 )
 
 /** Backend-confirmed settings from groups.state or groups.context. */

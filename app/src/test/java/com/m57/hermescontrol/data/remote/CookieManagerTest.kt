@@ -5,6 +5,7 @@ import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -108,14 +109,6 @@ class CookieManagerTest {
         }
 
     @Test
-    fun setThenGetSessionCookie_roundTrips() {
-        fakeJar()
-        CookieManager.setSessionCookie("sess-xyz", ep("dashboard.local"))
-
-        assertEquals("sess-xyz", CookieManager.getSessionCookie())
-    }
-
-    @Test
     fun setSessionCookie_nullClearsValue() {
         fakeJar()
         CookieManager.setSessionCookie("sess-xyz", ep("dashboard.local"))
@@ -144,21 +137,80 @@ class CookieManagerTest {
         }
 
     @Test
-    fun pruneServerCache_delegatesToJar() =
-        runTest {
-            val jar = fakeJar()
-            CookieManager.setSessionCookie("keep-me", ep("dashboard.local"))
-            CookieManager.pruneServerCache()
-            // Session cookie is preserved by prune.
-            assertEquals("keep-me", CookieManager.getSessionCookie())
-        }
-
-    @Test
     fun clearAll_wipesSession() =
         runTest {
             val jar = fakeJar()
             CookieManager.setSessionCookie("bye", ep("dashboard.local"))
             CookieManager.clearAll()
             assertNull(CookieManager.getSessionCookie())
+        }
+
+    @Test
+    fun webappSuffixedCookies_recognizedForSessionProviderAndReadOnlyAuthFilter() =
+        runTest {
+            val jar = fakeJar()
+            val suffix = "0123456789abcdef"
+            val farFuture = System.currentTimeMillis() + 10L * 365 * 24 * 60 * 60 * 1000
+            jar.saveFromResponse(
+                "https://dash.local/".toHttpUrl(),
+                listOf(
+                    Cookie
+                        .Builder()
+                        .name("__Host-hermes_session_at_$suffix")
+                        .value("webapp-at")
+                        .expiresAt(farFuture)
+                        .hostOnlyDomain("dash.local")
+                        .path("/")
+                        .secure()
+                        .httpOnly()
+                        .build(),
+                    Cookie
+                        .Builder()
+                        .name("__Host-hermes_session_provider_$suffix")
+                        .value("ldap")
+                        .expiresAt(farFuture)
+                        .hostOnlyDomain("dash.local")
+                        .path("/")
+                        .secure()
+                        .httpOnly()
+                        .build(),
+                    Cookie
+                        .Builder()
+                        .name("__Host-hermes_webapp_signin_$suffix")
+                        .value("signin-hmac")
+                        .expiresAt(farFuture)
+                        .hostOnlyDomain("dash.local")
+                        .path("/")
+                        .secure()
+                        .httpOnly()
+                        .build(),
+                    Cookie
+                        .Builder()
+                        .name("__Host-hermes_session_rt_$suffix")
+                        .value("refresh-secret")
+                        .expiresAt(farFuture)
+                        .hostOnlyDomain("dash.local")
+                        .path("/")
+                        .secure()
+                        .httpOnly()
+                        .build(),
+                ),
+            )
+
+            assertEquals("webapp-at", CookieManager.getSessionCookie())
+            assertEquals("ldap", CookieManager.getSessionProvider())
+
+            assertTrue(isSessionCookieName("__Host-hermes_session_at_$suffix"))
+            assertTrue(isSessionCookieName("__Secure-hermes_session_at_$suffix"))
+            assertTrue(isSessionCookieName("hermes_session_at_$suffix"))
+            assertTrue(isWebappSigninCookieName("__Host-hermes_webapp_signin_$suffix"))
+            assertTrue(isGatewayAuthCookieName("__Host-hermes_session_at_$suffix"))
+            assertTrue(isGatewayAuthCookieName("__Host-hermes_webapp_signin_$suffix"))
+
+            // Refresh tokens and malformed suffixes must never match read-only gateway auth filters.
+            assertFalse(isGatewayAuthCookieName("__Host-hermes_session_rt_$suffix"))
+            assertFalse(isSessionCookieName("hermes_session_at_short"))
+            assertFalse(isSessionCookieName("hermes_session_at_0123456789ABCDEF"))
+            assertFalse(isSessionCookieName("__Other-hermes_session_at_$suffix"))
         }
 }

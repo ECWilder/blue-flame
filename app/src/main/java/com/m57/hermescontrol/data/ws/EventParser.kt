@@ -125,7 +125,12 @@ object EventParser {
             }
 
             "message.interim" -> {
-                WsEvent.MessageInterim(sessionId, payload?.let { segmentStampOf(it["turn_id"], it["segment"], null) })
+                WsEvent.MessageInterim(
+                    sessionId = sessionId,
+                    stamp = payload?.let { segmentStampOf(it["turn_id"], it["segment"], null) },
+                    text = payload?.get("text") as? String ?: "",
+                    alreadyStreamed = payload?.get("already_streamed") as? Boolean ?: false,
+                )
             }
 
             "thinking.delta" -> {
@@ -334,11 +339,46 @@ object EventParser {
                 WsEvent.BackgroundComplete(payload)
             }
 
-            // Change events (issue #784): gateway watches on-disk signatures
-            // and broadcasts these so screens can refresh on change. pet.changed
-            // intentionally absent — mobile has no pet feature.
-            "cron.changed", "sessions.changed", "platforms.changed", "pairing.changed", "projects.changed" -> {
+            // Change events (issue #784, #2005): gateway watches on-disk signatures
+            // and broadcasts these so screens can refresh on change.
+            "cron.changed",
+            "sessions.changed",
+            "platforms.changed",
+            "pairing.changed",
+            "projects.changed",
+            "pet.changed",
+            -> {
                 WsEvent.ChangeEvent(eventType, payload)
+            }
+
+            "pet.generate.progress" -> {
+                val token = payload?.get("token") as? String ?: ""
+                val count = payload?.get("count").asFlexibleInt() ?: 0
+                val index = payload?.get("index").asFlexibleInt()
+                val dataUri =
+                    (payload?.get("dataUri") as? String)
+                        ?: (payload?.get("data_uri") as? String)
+                WsEvent.PetGenerateProgress(
+                    token = token,
+                    count = count,
+                    index = index,
+                    dataUri = dataUri,
+                )
+            }
+
+            "pet.hatch.progress" -> {
+                val event = payload?.get("event") as? String ?: ""
+                val detail = payload?.get("detail") as? String
+                val state = payload?.get("state") as? String
+                val done = payload?.get("done").asFlexibleInt()
+                val total = payload?.get("total").asFlexibleInt()
+                WsEvent.PetHatchProgress(
+                    event = event,
+                    detail = detail,
+                    state = state,
+                    done = done,
+                    total = total,
+                )
             }
 
             "groups.changed" -> {
@@ -468,6 +508,14 @@ object EventParser {
                     label = kindFields?.label,
                     risk = kindFields?.risk,
                 )
+            }
+
+            "approval.settled" -> {
+                val requestId =
+                    payload?.get("prompt_id") as? String
+                        ?: payload?.get("request_id") as? String
+                        ?: ""
+                WsEvent.ServerRequestCancelled(requestId, "approval", "settled", sessionId)
             }
 
             "sudo.request" -> {
@@ -610,4 +658,11 @@ object EventParser {
             directiveAttrs = directiveAttrs,
         )
     }
+
+    private fun Any?.asFlexibleInt(): Int? =
+        when (this) {
+            is Number -> toInt()
+            is String -> trim().toIntOrNull()
+            else -> null
+        }
 }

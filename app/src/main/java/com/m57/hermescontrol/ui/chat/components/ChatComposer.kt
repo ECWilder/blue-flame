@@ -123,6 +123,7 @@ fun ChatInputBar(
     onReasoningTap: (String?) -> Unit = {},
     canDisableReasoning: Boolean? = null,
     supportsReasoning: Boolean? = null,
+    reasoningEfforts: List<String>? = null,
     fastMode: Boolean = false,
     fastSupported: Boolean = false,
     isFastModeChanging: Boolean = false,
@@ -260,13 +261,12 @@ fun ChatInputBar(
                     // TUI-only commands that don't function on mobile (issue #574).
                     // Single source of truth: CommandBlocklist.UNSUPPORTED, which is
                     // also enforced at dispatch time (issue #576, deliverable #3).
-                    val hiddenSlashDisplay = CommandBlocklist.UNSUPPORTED
                     val commandNames =
                         (
-                            commandCatalog.pairs.map { it[0] } +
-                                listOf("/btw", "/queue", "/fork", "/model", "/new", "/stop")
+                            CommandBlocklist.visibleCatalogCommands(commandCatalog) +
+                                listOf("/btw", "/queue", "/fork", "/model", "/new", "/stop", "/pet", "/hatch")
                         ).distinct()
-                            .filter { it.lowercase() !in hiddenSlashDisplay }
+                            .filterNot(CommandBlocklist::contains)
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = inputText.startsWith("/") && !inputText.contains(" "),
@@ -510,6 +510,7 @@ fun ChatInputBar(
                         modifier = Modifier.testTag("chat_composer_toolbar"),
                         canDisableReasoning = canDisableReasoning,
                         supportsReasoning = supportsReasoning,
+                        reasoningEfforts = reasoningEfforts,
                         fastMode = fastMode,
                         fastSupported = fastSupported,
                         isFastModeChanging = isFastModeChanging,

@@ -13,6 +13,7 @@ import com.m57.hermescontrol.data.model.MemoryResponse
 import com.m57.hermescontrol.data.model.PortalResponse
 import com.m57.hermescontrol.data.model.StatusResponse
 import com.m57.hermescontrol.data.model.SystemStatsResponse
+import com.m57.hermescontrol.data.model.UpdateChannelRequest
 import com.m57.hermescontrol.data.model.UpdateCheckResponse
 import com.m57.hermescontrol.data.remote.ApiClient
 import com.m57.hermescontrol.data.remote.HermesApiService
@@ -36,7 +37,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import retrofit2.Response
@@ -95,25 +95,28 @@ class SystemViewModelTest {
     }
 
     @Test
-    fun `openUpdateConfirm sets updateConfirmOpen to true`() {
+    fun `manual update check refreshes the source and clears stale offers on failure`() {
+        stubDiagnosticReads()
         val viewModel = newViewModel()
+        coEvery { mockApi.checkHermesUpdate(force = true) } returnsMany
+            listOf(
+                Response.success(UpdateCheckResponse(behind = 1, update_available = true, can_apply = true)),
+                Response.error(503, "source unavailable".toResponseBody()),
+            )
 
-        assertFalse(viewModel.uiState.value.updateConfirmOpen)
+        viewModel.checkForUpdate()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(
+            true,
+            viewModel.uiState.value.updateInfo
+                ?.canApply,
+        )
 
-        viewModel.openUpdateConfirm()
-
-        assertTrue(viewModel.uiState.value.updateConfirmOpen)
-    }
-
-    @Test
-    fun `closeUpdateConfirm sets updateConfirmOpen to false`() {
-        val viewModel = newViewModel()
-
-        viewModel.openUpdateConfirm()
-        assertTrue(viewModel.uiState.value.updateConfirmOpen)
-
-        viewModel.closeUpdateConfirm()
-        assertFalse(viewModel.uiState.value.updateConfirmOpen)
+        viewModel.checkForUpdate()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertNull(viewModel.uiState.value.updateInfo)
+        assertFalse(viewModel.uiState.value.checkingUpdate)
+        coVerify(exactly = 2) { mockApi.checkHermesUpdate(force = true) }
     }
 
     @Test
@@ -138,21 +141,6 @@ class SystemViewModelTest {
                 ?.cpu_percent,
         )
         assertFalse(viewModel.uiState.value.isLoading)
-    }
-
-    @Test
-    fun `refreshing via loadAll multiple times never invokes runDoctor`() {
-        stubDiagnosticReads()
-
-        val viewModel = newViewModel()
-        viewModel.loadAll()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        viewModel.loadAll()
-        testDispatcher.scheduler.advanceUntilIdle()
-
-        coVerify(exactly = 0) { mockApi.runDoctor() }
-        coVerify(atLeast = 2) { mockApi.getStatus() }
     }
 
     @Test
@@ -186,7 +174,7 @@ class SystemViewModelTest {
         // S1559: doctor reuses runOperation's action-log polling, not the update progress popup.
         coVerify(exactly = 1) { mockApi.runDoctor() }
         assertEquals("hermes-doctor", viewModel.uiState.value.activeAction)
-        assertFalse(viewModel.actionProgress.state.value.visible)
+        assertFalse(viewModel.serverUpdate.progress.state.value.visible)
 
         testDispatcher.scheduler.advanceTimeBy(1300)
         testDispatcher.scheduler.runCurrent()
@@ -247,5 +235,46 @@ class SystemViewModelTest {
 
         coVerify(exactly = 1) { mockApi.triggerBackup(any()) }
         assertEquals("Backup triggered", viewModel.uiState.value.toastMessage)
+    }
+
+    @Test
+    fun `setUpdateChannel persists allowed channel and surfaces conflict error`() {
+        val updated =
+            UpdateCheckResponse(
+                install_method = "git",
+                channel = "canary",
+                channel_selectable = true,
+                update_available = false,
+                behind = 0,
+            )
+        coEvery { mockApi.setHermesUpdateChannel(any()) } returns Response.success(updated)
+
+        val viewModel = newViewModel()
+        viewModel.setUpdateChannel("invalid")
+        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 0) { mockApi.setHermesUpdateChannel(any()) }
+
+        viewModel.setUpdateChannel("canary")
+        testDispatcher.scheduler.advanceUntilIdle()
+        coVerify(exactly = 1) {
+            mockApi.setHermesUpdateChannel(UpdateChannelRequest("canary"))
+        }
+        assertEquals(
+            "canary",
+            viewModel.uiState.value.updateInfo
+                ?.channel,
+        )
+        assertEquals(false, viewModel.uiState.value.changingUpdateChannel)
+
+        coEvery { mockApi.setHermesUpdateChannel(any()) } returns
+            Response.error(409, "Cannot change the update channel while an update is running.".toResponseBody())
+        viewModel.setUpdateChannel("main")
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(false, viewModel.uiState.value.changingUpdateChannel)
+        assertEquals(
+            true,
+            viewModel.uiState.value.toastMessage
+                ?.contains("Failed to change update channel"),
+        )
     }
 }

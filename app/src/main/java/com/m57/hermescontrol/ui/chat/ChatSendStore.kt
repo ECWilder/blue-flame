@@ -63,6 +63,7 @@ internal fun pendingSendIdsConfirmedByDurableAliases(
     // A canonical cache row may own the REST identity instead of the missing optimistic UUID.
     // Only an exact server receipt can bridge that gap; same text is not proof of delivery.
     val durableUserRowIds = durableUserRows.mapNotNullTo(mutableSetOf()) { it.serverRowId }
+    val durableSubmissionIds = durableUserRows.mapNotNullTo(mutableSetOf()) { it.submissionId }
     return pending
         .asSequence()
         .filter {
@@ -70,10 +71,20 @@ internal fun pendingSendIdsConfirmedByDurableAliases(
                 setOf(PendingSendState.SENDING, PendingSendState.ACCEPTED, PendingSendState.UNKNOWN)
         }.filter {
             // Never allow a content alias to override an exact receipt or idless UNKNOWN.
-            if (it.userRowId != null) {
-                it.userRowId in durableUserRowIds
-            } else {
-                it.state != PendingSendState.UNKNOWN && !it.requiresExactReconciliation && it.id in durableUserAliasIds
+            when {
+                it.userRowId != null -> {
+                    it.userRowId in durableUserRowIds
+                }
+
+                it.id in durableSubmissionIds -> {
+                    true
+                }
+
+                else -> {
+                    it.state != PendingSendState.UNKNOWN &&
+                        !it.requiresExactReconciliation &&
+                        it.id in durableUserAliasIds
+                }
             }
         }.map { it.id }
         .toSet()
@@ -92,6 +103,23 @@ internal fun pendingSendIdsConfirmedByRowIds(
         .filter {
             it.state in setOf(PendingSendState.SENDING, PendingSendState.ACCEPTED, PendingSendState.UNKNOWN)
         }.filter { it.userRowId != null && it.userRowId in pageRowIds }
+        .map { it.id }
+        .toSet()
+
+/**
+ * Session-authority gateways persist `display_metadata.submission_id` on the stored user row
+ * instead of returning `user_row_id` on `prompt.submit`. A history page containing that exact
+ * submission id proves delivery even when the local bubble was removed or text was rewritten.
+ */
+internal fun pendingSendIdsConfirmedBySubmissionIds(
+    pageSubmissionIds: Set<String>,
+    pending: List<PendingSend>,
+): Set<String> =
+    pending
+        .asSequence()
+        .filter {
+            it.state in setOf(PendingSendState.SENDING, PendingSendState.ACCEPTED, PendingSendState.UNKNOWN)
+        }.filter { it.id in pageSubmissionIds }
         .map { it.id }
         .toSet()
 
@@ -189,6 +217,23 @@ class ChatSendStore(
         )
     }
 
+    /** Return rows a Stop parked to the queue; the next drain submits them in order. */
+    @Synchronized
+    fun unpark(
+        scope: String,
+        sessionId: String,
+    ) {
+        replace(
+            rows.map {
+                if (it.scope == scope && it.sessionId == sessionId && it.state == PendingSendState.PARKED) {
+                    it.copy(state = PendingSendState.QUEUED)
+                } else {
+                    it
+                }
+            },
+        )
+    }
+
     private fun replace(next: List<PendingSend>) {
         if (prefs != null && !prefs.edit().putString("rows", json.encodeToString(next)).commit()) {
             error("Could not save chat send queue")
@@ -216,6 +261,9 @@ internal val PendingSend.needsRecovery: Boolean
     get() = state != PendingSendState.SENDING && state != PendingSendState.ACCEPTED
 
 internal const val SESSION_NOT_OWNED = "SESSION_NOT_OWNED"
+
+/** Refusal reason when a cron session is still running or cannot be continued from this surface. */
+internal const val CRON_SESSION_READ_ONLY = "cron_session_read_only"
 
 /** The owner did not confirm in time; the message may already be queued there, so delivery is uncertain. */
 internal const val SESSION_OWNER_UNCONFIRMED = "SESSION_OWNER_UNCONFIRMED"

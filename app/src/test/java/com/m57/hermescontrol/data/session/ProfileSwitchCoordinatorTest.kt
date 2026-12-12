@@ -1,10 +1,13 @@
 package com.m57.hermescontrol.data.session
 
+import com.m57.hermescontrol.data.config.ConnectionProfile
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.remote.ApiClient
+import com.m57.hermescontrol.data.remote.CookieManager
 import com.m57.hermescontrol.data.remote.HermesApiService
 import com.m57.hermescontrol.data.remote.NetworkError
 import com.m57.hermescontrol.data.remote.NetworkResult
+import com.m57.hermescontrol.data.remote.PersistentCookieJar
 import com.m57.hermescontrol.data.ws.HermesWsClient
 import com.m57.hermescontrol.profilelock.FakeSharedPreferences
 import com.m57.hermescontrol.profilelock.ProfileLock
@@ -21,14 +24,18 @@ import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -71,6 +78,7 @@ class ProfileSwitchCoordinatorTest {
 
         mockkObject(AuthManager)
         every { AuthManager.setActiveProfileId(any()) } returns Unit
+        every { AuthManager.authGenerationFlow } returns MutableStateFlow(0L)
 
         mockkObject(HermesWsClient)
         every { HermesWsClient.disconnect(any()) } returns Unit
@@ -128,6 +136,48 @@ class ProfileSwitchCoordinatorTest {
             // wipe BEFORE gateway.ready arrives on the re-dialed socket and
             // auto-creates the fresh session (desktop requestFreshSession).
             assertEquals("meow", received.tryReceive().getOrNull())
+        }
+
+    @Test
+    fun `new profile receives draft cookies and token before selection`() =
+        runTest {
+            val profile = ConnectionProfile(id = "candidate", name = "gateway", baseUrl = "https://gateway.example/")
+            val url = profile.baseUrl!!.toHttpUrl()
+            val cookies = listOf(checkNotNull(Cookie.parse(url, "hermes_session_at=new; Secure; Path=/")))
+            mockkObject(CookieManager)
+            val jar = mockk<PersistentCookieJar>(relaxed = true)
+            every { CookieManager.cookieJar } returns jar
+            every { AuthManager.getSelectedProfileId() } returns "active"
+            every { AuthManager.setProfileToken("candidate", "ticket") } returns Unit
+            every { AuthManager.appendConnectionProfile(profile) } returns Unit
+            every { AuthManager.setSelectedProfileId("candidate") } returns Unit
+            coEvery { AuthManager.syncCookieStoreForProfile("candidate") } returns Unit
+            every { ApiClient.rebuild() } returns Unit
+
+            assertTrue(ProfileSwitchCoordinator.addConnectionProfile(profile, "active", url, "ticket", cookies, 0L))
+            coVerify(ordering = Ordering.ORDERED) {
+                jar.stageNewProfile("candidate", url, cookies)
+                AuthManager.setProfileToken("candidate", "ticket")
+                AuthManager.appendConnectionProfile(profile)
+                HermesWsClient.disconnect(clearPendingMessages = true)
+                AuthManager.setSelectedProfileId("candidate")
+                AuthManager.syncCookieStoreForProfile("candidate")
+                ApiClient.rebuild()
+                HermesWsClient.connect()
+            }
+        }
+
+    @Test
+    fun `stale add attempt does not write or disconnect a newly selected gateway`() =
+        runTest {
+            val url = "https://gateway.example/".toHttpUrl()
+            val profile = ConnectionProfile(id = "candidate", name = url.host, baseUrl = url.toString())
+            every { AuthManager.getSelectedProfileId() } returns "other"
+
+            assertFalse(ProfileSwitchCoordinator.addConnectionProfile(profile, "active", url, "token", emptyList(), 0L))
+            verify(exactly = 0) { AuthManager.appendConnectionProfile(any()) }
+            verify(exactly = 0) { AuthManager.setProfileToken(any(), any()) }
+            verify(exactly = 0) { HermesWsClient.disconnect(any()) }
         }
 
     @Test
@@ -202,6 +252,22 @@ class ProfileSwitchCoordinatorTest {
 
             // p1 finished completely before p2 began (mutex serialization)
             assertEquals(listOf("p1-set", "connect", "p2-set", "connect"), order)
+        }
+
+    @Test
+    fun `guard is evaluated after the preceding profile switch completes`() =
+        runTest {
+            var stillValid = true
+            every { AuthManager.setActiveProfileId("p1") } answers { stillValid = false }
+            val first = launch { ProfileSwitchCoordinator.switchProfile("p1") }
+            val widget =
+                launch {
+                    assertEquals(false, ProfileSwitchCoordinator.switchProfileIf("widget") { stillValid })
+                }
+            first.join()
+            widget.join()
+            verify(exactly = 0) { AuthManager.setActiveProfileId("widget") }
+            verify(exactly = 1) { HermesWsClient.connect() }
         }
 
     @Test

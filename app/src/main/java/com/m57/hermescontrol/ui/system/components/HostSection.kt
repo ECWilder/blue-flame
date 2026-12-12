@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.ui.system.components
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -18,11 +19,19 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.data.model.HermesUpdateOffer
+import com.m57.hermescontrol.theme.HermesControlTheme
 import com.m57.hermescontrol.theme.Spacing
 import com.m57.hermescontrol.ui.common.InfoRow
 import com.m57.hermescontrol.ui.common.SectionHeader
@@ -67,26 +76,57 @@ fun LazyListScope.hostSection(
                     // Hermes version + update badge
                     stats.hermes_version?.let { ver ->
                         val updateBadge =
-                            state.updateInfo?.let { info ->
-                                when {
-                                    info.update_available == true && info.behind != null && info.behind > 0 -> {
-                                        " (${stringResource(
-                                            R.string.system_version_update_available,
-                                        )}: ${stringResource(R.string.system_version_behind, info.behind)})"
-                                    }
+                            state.updateInfo
+                                ?.let { info ->
+                                    when (info.offer) {
+                                        HermesUpdateOffer.ROLLBACK -> {
+                                            stringResource(R.string.system_version_rollback_available)
+                                        }
 
-                                    info.update_available == true -> {
-                                        " (${stringResource(
-                                            R.string.system_version_update_available,
-                                        )})"
-                                    }
+                                        HermesUpdateOffer.CURRENT -> {
+                                            stringResource(R.string.system_version_latest)
+                                        }
 
-                                    else -> {
-                                        " (${stringResource(R.string.system_version_latest)})"
+                                        HermesUpdateOffer.HELD -> {
+                                            stringResource(R.string.system_version_update_held)
+                                        }
+
+                                        HermesUpdateOffer.UPDATE -> {
+                                            val label = stringResource(R.string.system_version_update_available)
+                                            if (info.behind != null && info.behind > 0) {
+                                                "$label: ${stringResource(R.string.system_version_behind, info.behind)}"
+                                            } else {
+                                                label
+                                            }
+                                        }
+
+                                        HermesUpdateOffer.UNKNOWN -> {
+                                            null
+                                        }
                                     }
-                                }
-                            } ?: ""
+                                }?.let { " ($it)" }
+                                .orEmpty()
                         InfoRow(stringResource(R.string.system_label_hermes_version), "$ver$updateBadge")
+                    }
+
+                    state.updateInfo?.let { info ->
+                        val guidance =
+                            info.message?.takeIf {
+                                it.isNotBlank() && info.offer != HermesUpdateOffer.CURRENT
+                            }
+                        guidance?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        info.externalCommand?.takeUnless { guidance?.contains(it) == true }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (info.canSelectChannel) {
+                            Spacer(modifier = Modifier.height(spacing.xs))
+                            UpdateChannelPicker(
+                                selectedChannel = info.channel,
+                                enabled = !state.changingUpdateChannel && !state.checkingUpdate,
+                                spacing = spacing,
+                                onSelectChannel = viewModel::setUpdateChannel,
+                            )
+                        }
                     }
 
                     Row(
@@ -94,7 +134,7 @@ fun LazyListScope.hostSection(
                         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                     ) {
                         OutlinedButton(
-                            onClick = { viewModel.checkForUpdate(false) },
+                            onClick = viewModel::checkForUpdate,
                             enabled = !state.checkingUpdate,
                             modifier = Modifier.weight(1f),
                             contentPadding = ActionButtonPadding,
@@ -113,15 +153,24 @@ fun LazyListScope.hostSection(
                             }
                         }
                         state.updateInfo?.let { info ->
-                            if (info.update_available == true && info.can_apply == true) {
+                            if (!state.checkingUpdate && info.canApply) {
                                 Button(
-                                    onClick = { viewModel.openUpdateConfirm() },
+                                    onClick = viewModel.serverUpdate::openConfirmation,
                                     modifier = Modifier.weight(1f),
                                     contentPadding = ActionButtonPadding,
                                 ) {
                                     ActionButtonContent(
                                         icon = Icons.Filled.PlayArrow,
-                                        text = stringResource(R.string.system_action_update_now),
+                                        text =
+                                            stringResource(
+                                                if (info.offer ==
+                                                    HermesUpdateOffer.ROLLBACK
+                                                ) {
+                                                    R.string.system_action_rollback
+                                                } else {
+                                                    R.string.system_action_update_now
+                                                },
+                                            ),
                                     )
                                 }
                             }
@@ -228,6 +277,61 @@ fun LazyListScope.hostSection(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdateChannelPicker(
+    selectedChannel: String?,
+    enabled: Boolean,
+    spacing: Spacing,
+    onSelectChannel: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.system_label_update_channel),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            val channels =
+                listOf(
+                    "stable" to R.string.system_update_channel_stable,
+                    "canary" to R.string.system_update_channel_canary,
+                    "main" to R.string.system_update_channel_main,
+                )
+            channels.forEach { (id, labelRes) ->
+                val selected = selectedChannel.equals(id, ignoreCase = true)
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectChannel(id) },
+                    enabled = enabled,
+                    label = { Text(stringResource(labelRes)) },
+                )
+            }
+        }
+    }
+}
+
+@Preview(name = "Light", widthDp = 360)
+@Preview(name = "Dark", widthDp = 360, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+private fun UpdateChannelPickerPreview() {
+    HermesControlTheme {
+        Surface {
+            UpdateChannelPicker(
+                selectedChannel = "stable",
+                enabled = true,
+                spacing = Spacing,
+                onSelectChannel = {},
+                modifier = Modifier.padding(16.dp),
+            )
         }
     }
 }

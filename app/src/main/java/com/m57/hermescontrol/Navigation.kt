@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.Badge
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
@@ -58,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavBackStack
@@ -67,20 +71,29 @@ import androidx.navigation3.ui.NavDisplay
 import com.m57.hermescontrol.data.local.AgentDisplayName
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.update.WhatsNewNotice
+import com.m57.hermescontrol.data.ws.ChangeEventHub
+import com.m57.hermescontrol.data.ws.ChangeEvents
 import com.m57.hermescontrol.data.ws.ConnectionStatus
+import com.m57.hermescontrol.data.ws.CronInboxBadgeStore
 import com.m57.hermescontrol.data.ws.HermesWsClient
+import com.m57.hermescontrol.data.ws.WsCronInboxSource
+import com.m57.hermescontrol.data.ws.isInboxMethodUnsupported
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.profilelock.ProfileLockEnforcer
 import com.m57.hermescontrol.shortcuts.LauncherShortcutNavigationEffect
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
+import com.m57.hermescontrol.ui.common.BotAvatar
 import com.m57.hermescontrol.ui.common.DisableDrawerGestures
 import com.m57.hermescontrol.ui.common.DrawerGestureController
 import com.m57.hermescontrol.ui.common.ExpandedSidebarBreakpoint
+import com.m57.hermescontrol.ui.common.ExpressiveCircularProgressIndicator
 import com.m57.hermescontrol.ui.common.LocalDrawerGestureController
 import com.m57.hermescontrol.ui.common.SidebarWidth
 import com.m57.hermescontrol.ui.common.WhatsNewDialog
 import com.m57.hermescontrol.ui.plugins.MemoryProviderDetailScreen
 import com.m57.hermescontrol.ui.profiles.AgentNameDialog
+import com.m57.hermescontrol.ui.profiles.AgentSwitcherMenu
+import com.m57.hermescontrol.ui.profiles.AgentSwitcherViewModel
 import com.m57.hermescontrol.ui.settings.ClientCertificatesPage
 import com.m57.hermescontrol.ui.settings.SettingsAboutPage
 import com.m57.hermescontrol.ui.settings.SettingsAppearancePage
@@ -88,10 +101,15 @@ import com.m57.hermescontrol.ui.settings.SettingsBehaviorPage
 import com.m57.hermescontrol.ui.settings.SettingsChatPage
 import com.m57.hermescontrol.ui.settings.SettingsConnectionPage
 import com.m57.hermescontrol.ui.settings.SettingsLanguagePage
+import com.m57.hermescontrol.ui.settings.SettingsNotificationsPage
+import com.m57.hermescontrol.ui.settings.SettingsSecurityPage
 import com.m57.hermescontrol.ui.settings.SettingsVaultPage
 import com.m57.hermescontrol.ui.settings.SettingsViewModel
 import com.m57.hermescontrol.ui.settings.components.KO_FI_URL
 import com.m57.hermescontrol.ui.toolsets.ToolsetDetailScreen
+import com.m57.hermescontrol.widget.NewChatWidgetNavigation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import com.m57.hermescontrol.ui.authlogin.AuthLoginScreen as AuthLoginScreenContent
 import com.m57.hermescontrol.ui.common.ExpressiveFilledTonalButton as FilledTonalButton
@@ -103,7 +121,14 @@ private fun appEntryProvider(
 ) = entryProvider {
     entry<LandingScreen> {
         // B7 (Jun 30 2026, kanban t_424): route landing screen buttons through navigateTo to prevent duplicate screens
+        val activity = LocalActivity.current
         LandingScreenContent(
+            appLanguage = AuthManager.getAppLanguage(),
+            onAppLanguageChange = { code ->
+                AuthManager.setAppLanguage(code)
+                // MainActivity applies the stored locale when it attaches its base context.
+                activity?.recreate()
+            },
             locked =
                 ProfileLock.state
                     .collectAsState()
@@ -125,6 +150,15 @@ private fun appEntryProvider(
             onBack = {
                 NavigationController.goBack()
             },
+        )
+        DisableDrawerGestures()
+    }
+
+    entry<AddGatewayScreen> {
+        AuthLoginScreenContent(
+            onConnected = { NavigationController.resetTo(ChatScreen) },
+            onBack = { NavigationController.goBack() },
+            addGateway = true,
         )
         DisableDrawerGestures()
     }
@@ -156,6 +190,17 @@ private fun appEntryProvider(
             viewModel = viewModel { SettingsViewModel() },
         )
     }
+    entry<PetScreen> {
+        com.m57.hermescontrol.ui.pet.PetSettingsScreen(
+            onBack = { NavigationController.goBack() },
+            onBrowsePets = { NavigationController.navigateTo(PetGalleryScreen) },
+        )
+    }
+    entry<PetGalleryScreen> {
+        com.m57.hermescontrol.ui.pet.PetGalleryScreen(
+            onBack = { NavigationController.goBack() },
+        )
+    }
     entry<SettingsLanguage> {
         SettingsLanguagePage(
             onBack = { NavigationController.goBack() },
@@ -174,6 +219,17 @@ private fun appEntryProvider(
             viewModel = viewModel { SettingsViewModel() },
         )
     }
+    entry<SettingsNotifications> {
+        SettingsNotificationsPage(
+            onBack = { NavigationController.goBack() },
+            viewModel = viewModel { SettingsViewModel() },
+        )
+    }
+    entry<SettingsSecurity> {
+        SettingsSecurityPage(
+            onBack = { NavigationController.goBack() },
+        )
+    }
     entry<SettingsVault> {
         SettingsVaultPage(
             onBack = { NavigationController.goBack() },
@@ -181,6 +237,12 @@ private fun appEntryProvider(
     }
     entry<SettingsAbout> {
         SettingsAboutPage(
+            onBack = { NavigationController.goBack() },
+        )
+    }
+    // ── Petdex create & hatch (issue #2005) ────────────────────────────
+    entry<PetCreateScreen> {
+        com.m57.hermescontrol.ui.pet.create.PetCreateScreen(
             onBack = { NavigationController.goBack() },
         )
     }
@@ -203,8 +265,9 @@ private fun appEntryProvider(
         )
     }
 
-    entry<HostedRoomsKey> {
+    entry<HostedRoomsKey> { key ->
         com.m57.hermescontrol.ui.bots.group.HostedRoomsScreen(
+            initialRoomId = key.roomId,
             onBack = { NavigationController.goBack() },
         )
     }
@@ -236,7 +299,9 @@ fun MainNavigation(sessionId: String? = null) {
     val backStack = remember(startScreen) { NavBackStack(startScreen) }
     NavigationController.backStack = backStack
     LauncherShortcutNavigationEffect(hasToken)
+    NewChatWidgetNavigation()
     ProfileLockEnforcer(hasToken)
+    CronInboxBadgeEffect(hasToken)
 
     val pendingNewChat = NavigationController.pendingNewChatNavigation
     LaunchedEffect(pendingNewChat, hasToken) {
@@ -252,6 +317,14 @@ fun MainNavigation(sessionId: String? = null) {
                 NavigationController.navigateTo(CronJobsScreen)
             }
             NavigationController.consumeCronNotification()
+        }
+    }
+
+    val pendingPetCreateNotification = NavigationController.pendingPetCreateNotification
+    LaunchedEffect(pendingPetCreateNotification, hasToken) {
+        if (pendingPetCreateNotification && hasToken) {
+            NavigationController.navigateTo(PetCreateScreen)
+            NavigationController.consumePetCreateNotification()
         }
     }
 
@@ -448,6 +521,31 @@ private fun NavigationDrawerBody(
         }
     val agentName by AgentDisplayName.current.collectAsState()
     val dataScope by AuthManager.dataScopeFlow.collectAsState()
+    // #1643: a profile lock keeps only its allowed destinations; drop now-empty section headers too.
+    val lockState by ProfileLock.state.collectAsState()
+    val agentSwitcherViewModel: AgentSwitcherViewModel = viewModel()
+    val agentProfiles by agentSwitcherViewModel.agentProfiles.collectAsState()
+    val agentSwitchLoading by agentSwitcherViewModel.agentSwitchLoading.collectAsState()
+    val agentSwitchError by agentSwitcherViewModel.switchError.collectAsState()
+    var showAgentMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(dataScope) {
+        if (hasToken) agentSwitcherViewModel.loadAgents()
+    }
+    LaunchedEffect(agentSwitchError) {
+        agentSwitchError?.let { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            agentSwitcherViewModel.clearSwitchError()
+        }
+    }
+    val activeAgentProfileId = dataScope?.activeProfileId ?: AuthManager.DEFAULT_PROFILE_ID
+    val activeAgentAvatar =
+        remember(agentProfiles, activeAgentProfileId) {
+            agentProfiles
+                .firstOrNull { it.name == activeAgentProfileId }
+                ?.displayAvatarMeta
+                ?.copy(shape = "circle")
+        }
+    val canSwitchAgent = hasToken && !lockState.locked
     var editAgentName by remember { mutableStateOf(false) }
     if (editAgentName) {
         AgentNameDialog(
@@ -456,32 +554,78 @@ private fun NavigationDrawerBody(
             onDismiss = { editAgentName = false },
         )
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 2.dp),
-    ) {
-        // #1747: the active profile's agent name; long-press sets a device-local custom name.
-        Text(
-            text = agentName,
-            modifier =
-                Modifier
-                    .combinedClickable(
-                        onClick = {},
-                        onLongClick = { editAgentName = true },
-                        onLongClickLabel = stringResource(R.string.agent_name_title),
-                    ).testTag("drawer_agent_name"),
-            style =
-                MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                ),
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Spacer(modifier = Modifier.width(8.dp))
-        Box(
-            modifier =
-                Modifier
-                    .size(10.dp)
-                    .background(color = statusColor, shape = CircleShape),
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 2.dp),
+        ) {
+            BotAvatar(
+                name = agentName,
+                avatar = activeAgentAvatar,
+                size = 40.dp,
+                showPresence = false,
+                contentDescription = null,
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            // #1747: the active profile's agent name; long-press sets a device-local custom name.
+            // Tap opens the agent switcher popup (hidden while the profile lock is on).
+            Text(
+                text = agentName,
+                modifier =
+                    Modifier
+                        .combinedClickable(
+                            onClick = {
+                                if (canSwitchAgent) {
+                                    showAgentMenu = true
+                                    if (agentProfiles.isEmpty()) agentSwitcherViewModel.loadAgents()
+                                }
+                            },
+                            onClickLabel = stringResource(R.string.agent_switcher_label),
+                            onLongClick = { editAgentName = true },
+                            onLongClickLabel = stringResource(R.string.agent_name_title),
+                        ).testTag("drawer_agent_name")
+                        .weight(1f, fill = false),
+                style =
+                    MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                    ),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (canSwitchAgent) {
+                if (agentSwitchLoading) {
+                    ExpressiveCircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier =
+                    Modifier
+                        .size(10.dp)
+                        .background(color = statusColor, shape = CircleShape),
+            )
+        }
+        AgentSwitcherMenu(
+            expanded = showAgentMenu,
+            onDismissRequest = { showAgentMenu = false },
+            profiles = agentProfiles,
+            activeProfileId = activeAgentProfileId,
+            connectionProfileId = dataScope?.connectionProfileId,
+            onSelect = { name ->
+                showAgentMenu = false
+                agentSwitcherViewModel.onAgentSelected(name)
+            },
         )
     }
     Text(
@@ -492,8 +636,8 @@ private fun NavigationDrawerBody(
     )
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-    // #1643: a profile lock keeps only its allowed destinations; drop now-empty section headers too.
-    val lockState by ProfileLock.state.collectAsState()
+    val inboxBadgeState by CronInboxBadgeStore.state.collectAsState()
+    val cronInboxUnread = inboxBadgeState.unreadCountFor(dataScope)
     for (section in DrawerSection.entries) {
         val entries =
             ScreenRegistry.ALL_SCREENS.filter {
@@ -518,6 +662,16 @@ private fun NavigationDrawerBody(
                 NavigationDrawerItem(
                     icon = { Icon(entry.icon, contentDescription = null) },
                     label = { Text(stringResource(entry.labelRes)) },
+                    badge =
+                        if (entry.key == CronJobsScreen && cronInboxUnread > 0) {
+                            {
+                                Badge(modifier = Modifier.testTag("nav_drawer_cron_inbox_badge")) {
+                                    Text(if (cronInboxUnread > 99) "99+" else cronInboxUnread.toString())
+                                }
+                            }
+                        } else {
+                            null
+                        },
                     selected = currentScreen == entry.key,
                     onClick = {
                         onItemClick()
@@ -557,5 +711,49 @@ private fun NavigationDrawerBody(
             Text(stringResource(R.string.nav_drawer_support))
         }
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun CronInboxBadgeEffect(hasToken: Boolean) {
+    val dataScope by AuthManager.dataScopeFlow.collectAsState()
+    val wsStatus by HermesWsClient.connectionStatus.collectAsState()
+
+    LaunchedEffect(hasToken, dataScope, wsStatus) {
+        val scope = dataScope
+        if (!hasToken || scope == null) {
+            CronInboxBadgeStore.clear(null)
+            return@LaunchedEffect
+        }
+        CronInboxBadgeStore.clear(scope)
+        if (wsStatus != ConnectionStatus.CONNECTED) return@LaunchedEffect
+
+        val profile = scope.activeProfileId.takeIf { it.isNotBlank() }
+
+        suspend fun refreshBadge(): Boolean =
+            try {
+                val result = WsCronInboxSource.list(profile = profile)
+                if (AuthManager.currentDataScope() == scope) {
+                    CronInboxBadgeStore.publish(scope, supported = true, unreadCount = result.unreadCount)
+                }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isInboxMethodUnsupported(e) && AuthManager.currentDataScope() == scope) {
+                    CronInboxBadgeStore.publish(scope, supported = false, unreadCount = 0)
+                }
+                false
+            }
+
+        if (!refreshBadge()) return@LaunchedEffect
+
+        ChangeEventHub.events
+            .filter { it.type == ChangeEvents.CRON || it.type == ChangeEvents.SESSIONS }
+            .collect {
+                if (AuthManager.currentDataScope() == scope) {
+                    refreshBadge()
+                }
+            }
     }
 }

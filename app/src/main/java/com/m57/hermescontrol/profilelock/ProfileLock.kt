@@ -6,13 +6,16 @@ import androidx.navigation3.runtime.NavKey
 import com.m57.hermescontrol.ChatScreen
 import com.m57.hermescontrol.HistoryScreen
 import com.m57.hermescontrol.LandingScreen
+import com.m57.hermescontrol.PetScreen
 import com.m57.hermescontrol.ProjectsScreen
 import com.m57.hermescontrol.SettingsAbout
 import com.m57.hermescontrol.SettingsAppearance
 import com.m57.hermescontrol.SettingsBehavior
 import com.m57.hermescontrol.SettingsChat
 import com.m57.hermescontrol.SettingsLanguage
+import com.m57.hermescontrol.SettingsNotifications
 import com.m57.hermescontrol.SettingsScreen
+import com.m57.hermescontrol.SettingsSecurity
 import com.m57.hermescontrol.data.ws.WsMethods
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,9 +71,12 @@ object ProfileLock {
             ProjectsScreen,
             SettingsScreen,
             SettingsAppearance,
+            PetScreen,
             SettingsLanguage,
             SettingsChat,
             SettingsBehavior,
+            SettingsNotifications,
+            SettingsSecurity,
             SettingsAbout,
         )
 

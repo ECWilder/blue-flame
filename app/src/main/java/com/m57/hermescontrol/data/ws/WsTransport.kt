@@ -4,12 +4,17 @@ import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.m57.hermescontrol.BuildConfig
 import com.m57.hermescontrol.data.local.AuthManager
+import com.m57.hermescontrol.data.local.DataScope
 import com.m57.hermescontrol.data.remote.CookieManager
 import com.m57.hermescontrol.data.remote.DashboardSessionTokenRefresher
+import com.m57.hermescontrol.data.remote.NativeRequestOwner
+import com.m57.hermescontrol.data.remote.NativeSessionStore
 import com.m57.hermescontrol.data.remote.NetworkMonitor
 import com.m57.hermescontrol.data.remote.OkHttpProvider
+import com.m57.hermescontrol.data.remote.ServerEndpoint
 import com.m57.hermescontrol.data.remote.await
 import com.m57.hermescontrol.data.session.ActiveSessionHolder
+import com.m57.hermescontrol.data.ws.contract.PromptImageRef
 import com.m57.hermescontrol.data.ws.contract.PromptSubmitParams
 import com.m57.hermescontrol.data.ws.contract.RpcMethods
 import com.m57.hermescontrol.data.ws.contract.SessionCorrectionParams
@@ -28,6 +33,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -52,6 +58,8 @@ internal class WsTransport(
     private val replayTracker: ReplayTracker,
     private val rpcChannel: RpcChannel,
     private val onRawMessage: (String) -> Unit,
+    private val shouldDeferReplayForHello: (backendKey: String) -> Boolean = { false },
+    private val onSocketDisconnected: (clearPendingMessages: Boolean) -> Unit = {},
 ) {
     companion object {
         private const val TAG = "HermesWsClient"
@@ -71,6 +79,16 @@ internal class WsTransport(
     private val backgroundConnectionLease = AtomicBoolean(false)
     private val messageQueue = ConcurrentLinkedQueue<String>()
     private val queuedMessagesById = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var boundSocketOwner: DataScope? = null
+
+    @Volatile
+    internal var currentBackendKey: String? = null
+        private set
+
+    internal fun scopeMatchesBoundSocket(): Boolean =
+        boundSocketOwner?.let { it == AuthManager.currentDataScope() } ?: true
 
     @Volatile
     private var webSocket: WebSocket? = null
@@ -174,6 +192,8 @@ internal class WsTransport(
                     connected.set(false)
                     connectionHealth.stop()
                     rpcChannel.rejectAllPending()
+                    replayTracker.cancelInFlightReplay()
+                    onSocketDisconnected(false)
                 }
                 if (connected.get()) {
                     Log.d(TAG, "Already connected — skipping")
@@ -221,6 +241,8 @@ internal class WsTransport(
             shouldOpen = networkAvailable && AuthManager.isAutoReconnect()
             rpcChannel.clearCapabilityRequests()
             rpcChannel.rejectAllPending()
+            replayTracker.cancelInFlightReplay()
+            onSocketDisconnected(false)
             _connectionStatus.value =
                 when {
                     !networkAvailable -> ConnectionStatus.NO_NETWORK
@@ -232,7 +254,10 @@ internal class WsTransport(
         if (shouldOpen) openReplacement()
     }
 
-    suspend fun refreshWsTicketIfNeeded(generation: Int): Boolean {
+    suspend fun refreshWsTicketIfNeeded(
+        generation: Int,
+        owner: DataScope?,
+    ): Boolean {
         val isGated =
             try {
                 AuthManager.serverStore.getLatestState().wsAuthParam == "ticket"
@@ -253,17 +278,17 @@ internal class WsTransport(
                 }.getOrNull()
             synchronized(outboundLock) {
                 if (isCurrentGeneration(generation) && token != null) {
-                    runCatching { AuthManager.setToken(token) }
+                    runCatching { AuthManager.setRefreshedSocketToken(token) }
                 }
             }
             return true
         }
 
-        val ticketResult = requestWsTicket()
+        val ticketResult = requestWsTicket(owner)
         if (!ticketResult.ticket.isNullOrBlank()) {
             synchronized(outboundLock) {
-                if (!isCurrentGeneration(generation)) return false
-                AuthManager.setToken(ticketResult.ticket)
+                if (!isCurrentGeneration(generation) || AuthManager.currentDataScope() != owner) return false
+                AuthManager.setRefreshedSocketToken(ticketResult.ticket)
             }
             if (BuildConfig.DEBUG) Log.d(TAG, "WS ticket refreshed")
             return true
@@ -283,6 +308,7 @@ internal class WsTransport(
     }
 
     suspend fun mintWsTicket(): String? {
+        val owner = AuthManager.currentDataScope()
         val isGated =
             try {
                 AuthManager.serverStore.getLatestState().wsAuthParam == "ticket"
@@ -293,7 +319,7 @@ internal class WsTransport(
             DashboardSessionTokenRefresher.refreshAsync()
             return AuthManager.getToken()
         }
-        return requestWsTicket().ticket
+        return requestWsTicket(owner).ticket
     }
 
     private data class TicketRequestResult(
@@ -302,15 +328,14 @@ internal class WsTransport(
         val exception: Boolean = false,
     )
 
-    private suspend fun requestWsTicket(): TicketRequestResult {
+    private suspend fun requestWsTicket(owner: DataScope?): TicketRequestResult {
         try {
+            val endpoint =
+                owner
+                    ?.let { runCatching { ServerEndpoint.parseForBuild(it.baseUrl) }.getOrNull() }
+                    ?: AuthManager.endpointForBuild()
             val client = OkHttpProvider.probe
-            val request =
-                Request
-                    .Builder()
-                    .url(AuthManager.endpointForBuild().resolve("api/auth/ws-ticket").toString())
-                    .post("{}".toRequestBody())
-                    .build()
+            val request = buildWsTicketRequest(owner, endpoint)
 
             val (code, body) =
                 withContext(Dispatchers.IO) {
@@ -388,7 +413,10 @@ internal class WsTransport(
                 pendingPromptSubmits.clear()
                 pendingReply = false
                 replayTracker.clear()
+            } else {
+                replayTracker.cancelInFlightReplay()
             }
+            onSocketDisconnected(clearPendingMessages)
             connected.set(false)
             _connectionStatus.value = ConnectionStatus.DISCONNECTED
         }
@@ -405,6 +433,37 @@ internal class WsTransport(
             val ws = webSocket
             if (ws == null || !connected.get()) false else ws.send(frameJson)
         }
+
+    fun sendOnConnectedSocket(
+        request: JsonRpcRequest,
+        expectedGeneration: Int,
+        onSent: ((String) -> Unit)? = null,
+    ): String {
+        val id = request.id
+        val method = request.method
+        val json = rpcChannel.encodeRequest(request)
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, formatSafeOutgoingFrameLog(id, method, request.params.keys, json.length, queued = false))
+        }
+        synchronized(outboundLock) {
+            if (connectionGeneration.get() != expectedGeneration || !scopeMatchesBoundSocket()) {
+                throw HermesWsClient.HermesRpcException("Socket generation changed")
+            }
+            val ws = webSocket
+            if (ws == null || !connected.get()) {
+                throw HermesWsClient.HermesRpcException("Socket is not connected")
+            }
+            if (!ws.send(json)) {
+                throw HermesWsClient.HermesRpcException("Socket rejected outgoing request")
+            }
+            if (method == WsMethods.PROMPT_SUBMIT) {
+                pendingPromptSubmits.add(id)
+                pendingReply = true
+            }
+            onSent?.invoke(id)
+        }
+        return id
+    }
 
     fun send(
         request: JsonRpcRequest,
@@ -550,6 +609,8 @@ internal class WsTransport(
         text: String,
         onSent: ((String) -> Unit)? = null,
         queued: Boolean = false,
+        attachments: List<PromptImageRef>? = null,
+        submissionId: String? = null,
     ): String =
         synchronized(outboundLock) {
             send(
@@ -560,6 +621,8 @@ internal class WsTransport(
                             sessionId = sessionId,
                             text = text,
                             queued = queued.takeIf { it },
+                            attachments = attachments,
+                            submissionId = submissionId?.takeIf { it.isNotBlank() },
                             clarifyBatch =
                                 true.takeIf {
                                     rpcChannel.sessionAuthority && rpcChannel.canonicalClarifyBatch
@@ -588,27 +651,39 @@ internal class WsTransport(
         )
 
     internal fun openSocket() {
+        // Pin the whole handshake (ticket mint, auth, URL) to one scope so a concurrent
+        // profile switch cannot mint a ticket for one gateway and connect to another.
+        val owner = AuthManager.currentDataScope()
         val generation =
             synchronized(outboundLock) {
                 if (intentionalClose.get()) return
                 rpcChannel.clearCapabilityRequests()
+                replayTracker.cancelInFlightReplay()
+                onSocketDisconnected(false)
                 connectionGeneration.incrementAndGet()
             }
         val job =
             scope.launch(Dispatchers.IO) {
-                if (!refreshWsTicketIfNeeded(generation)) {
+                if (!refreshWsTicketIfNeeded(generation, owner)) {
                     Log.w(TAG, "Aborting openSocket: WS ticket refresh failed")
                     return@launch
                 }
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!isCurrentGeneration(generation) || AuthManager.currentDataScope() != owner) return@launch
                 val url = AuthManager.wsUrl()
+                val backendKey = normalizeWsBackendKey(url)
                 val safeUrl = url.replace(Regex("token=[^&]+"), "token=REDACTED")
                 if (BuildConfig.DEBUG) Log.d(TAG, "Connecting to $safeUrl")
 
                 val request = Request.Builder().url(url).build()
-                val newSocket = OkHttpProvider.websocket.newWebSocket(request, WsListenerImpl(generation))
+                val newSocket =
+                    OkHttpProvider.websocket.newWebSocket(
+                        request,
+                        WsListenerImpl(generation, owner, backendKey),
+                    )
                 synchronized(outboundLock) {
-                    if (connectionGeneration.get() == generation && !intentionalClose.get()) {
+                    if (isCurrentGeneration(generation) && AuthManager.currentDataScope() == owner) {
+                        boundSocketOwner = owner
+                        currentBackendKey = backendKey
                         webSocket = newSocket
                     } else {
                         newSocket.cancel()
@@ -674,6 +749,8 @@ internal class WsTransport(
 
     private inner class WsListenerImpl(
         private val generation: Int,
+        private val sourceOwner: DataScope? = null,
+        private val backendKey: String = "",
     ) : WebSocketListener() {
         private fun isCurrent(): Boolean = isCurrentGeneration(generation)
 
@@ -682,10 +759,12 @@ internal class WsTransport(
             response: Response,
         ) {
             synchronized(outboundLock) {
-                if (!isCurrent()) {
+                if (!isCurrent() || (sourceOwner != null && AuthManager.currentDataScope() != sourceOwner)) {
                     webSocket.close(1000, "Superseded")
                     return
                 }
+                boundSocketOwner = sourceOwner
+                currentBackendKey = backendKey
                 this@WsTransport.webSocket = webSocket
                 closingSocket = null
                 outboundDrainJob?.cancel()
@@ -712,7 +791,11 @@ internal class WsTransport(
                     messageQueue.poll()
                     markQueuedMessageSent(msg)
                 }
-                replayTracker.triggerReplay()
+                if (shouldDeferReplayForHello(backendKey)) {
+                    replayTracker.armForHello()
+                } else {
+                    replayTracker.triggerReplay()
+                }
             }
             disconnectIfIdleInBackground()
         }
@@ -723,6 +806,7 @@ internal class WsTransport(
         ) {
             synchronized(outboundLock) {
                 if (!isCurrent() || this@WsTransport.webSocket !== webSocket) return
+                if (sourceOwner != null && AuthManager.currentDataScope() != sourceOwner) return
                 if (BuildConfig.DEBUG) Log.d(TAG, formatSafeIncomingFrameLog(text))
                 connectionHealth.onInboundFrame()
                 onRawMessage(text)
@@ -769,6 +853,8 @@ internal class WsTransport(
                 connectionHealth.stop()
                 rpcChannel.clearCapabilityRequests()
                 rpcChannel.rejectAllPending()
+                replayTracker.cancelInFlightReplay()
+                onSocketDisconnected(false)
                 if (isTerminalAuthClose(code, reason)) {
                     _connectionStatus.value = ConnectionStatus.AUTH_EXPIRED
                 } else if (_connectionStatus.value != ConnectionStatus.AUTH_EXPIRED) {
@@ -799,6 +885,8 @@ internal class WsTransport(
                 connectionHealth.stop()
                 rpcChannel.clearCapabilityRequests()
                 rpcChannel.rejectAllPending()
+                replayTracker.cancelInFlightReplay()
+                onSocketDisconnected(false)
                 val code = response?.code ?: 0
                 if (code == 401 || code == 4401 || code == 4403 ||
                     t.message?.contains("401") == true ||
@@ -895,7 +983,10 @@ internal class WsTransport(
     }
 
     @VisibleForTesting
-    internal fun createListenerForTest(generation: Int): WebSocketListener = WsListenerImpl(generation)
+    internal fun createListenerForTest(
+        generation: Int,
+        owner: DataScope? = null,
+    ): WebSocketListener = WsListenerImpl(generation, owner)
 
     @VisibleForTesting
     internal fun setConnectionStatusForTest(status: ConnectionStatus) {
@@ -952,4 +1043,52 @@ internal class WsTransport(
         } catch (_: Throwable) {
             "← frame bytes=${text.length}"
         }
+}
+
+/**
+ * Gated-mode WS ticket request pinned to [owner].
+ *
+ * The explicit [NativeRequestOwner] keeps `NativeSessionInterceptor` on the scope this
+ * transport targets instead of the ambient active scope, and carries the stored session
+ * lineage so a 401 can still refresh-and-retry. Building the URL from the same endpoint
+ * also keeps the bearer and the request on one gateway.
+ */
+internal fun buildWsTicketRequest(
+    owner: DataScope?,
+    endpoint: ServerEndpoint,
+): Request {
+    val lineage =
+        owner?.let { scope ->
+            NativeSessionStore.getSession(scope.connectionProfileId, endpoint.baseUrl)?.lineage
+        }
+    return Request
+        .Builder()
+        .url(endpoint.resolve("api/auth/ws-ticket").toString())
+        .apply {
+            if (owner != null) {
+                tag(NativeRequestOwner::class.java, NativeRequestOwner(owner, lineage))
+            }
+        }.post("{}".toRequestBody())
+        .build()
+}
+
+/**
+ * Normalizes a WebSocket dial URL to a backend identity key by stripping per-dial
+ * credential query parameters (`ticket` and `token`).
+ */
+internal fun normalizeWsBackendKey(wsUrl: String): String {
+    if (wsUrl.isBlank()) return ""
+    val httpSchemeUrl =
+        when {
+            wsUrl.startsWith("ws://", ignoreCase = true) -> "http://" + wsUrl.substring(5)
+            wsUrl.startsWith("wss://", ignoreCase = true) -> "https://" + wsUrl.substring(6)
+            else -> wsUrl
+        }
+    val parsed = httpSchemeUrl.toHttpUrlOrNull() ?: return wsUrl
+    return parsed
+        .newBuilder()
+        .removeAllQueryParameters("ticket")
+        .removeAllQueryParameters("token")
+        .build()
+        .toString()
 }

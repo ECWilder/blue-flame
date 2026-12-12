@@ -88,6 +88,27 @@ class PersistentCookieJarTest {
         }
 
     @Test
+    fun stageNewProfileDoesNotBorrowOrReplaceActiveCookies() =
+        runTest {
+            val store = FakeEncryptedCookieStore()
+            val jar = PersistentCookieJar(store, backgroundScope)
+            val url = "http://dashboard.local/".toHttpUrl()
+            jar.useStore("active")
+            jar.saveFromResponse(url, listOf(sessionCookie(url.host, "active-cookie")))
+
+            jar.stageNewProfile("new", url, listOf(sessionCookie(url.host, "new-cookie")))
+            assertEquals("active", jar.currentServer())
+            assertEquals(listOf("active-cookie"), jar.loadForRequest(url).map { it.value })
+            assertEquals(listOf("new-cookie"), jar.snapshotForRequest("new", url).map { it.value })
+
+            jar.useStore("new")
+            assertEquals(listOf("new-cookie"), jar.loadForRequest(url).map { it.value })
+            val reloaded = PersistentCookieJar(store, backgroundScope)
+            reloaded.useStore("new")
+            assertEquals(listOf("new-cookie"), reloaded.loadForRequest(url).map { it.value })
+        }
+
+    @Test
     fun saveFromResponse_thenLoadForRequest_attachesCookie() =
         runTest {
             val jar = makeJar()
@@ -433,6 +454,51 @@ class PersistentCookieJarTest {
             jar.saveFromResponse(url, listOf(bare, secure))
 
             assertEquals("secure-value", jar.getSessionCookieValue())
+        }
+
+    @Test
+    fun webappSuffixedSessionAndSigninCookies_surviveHostSwitchAndPrune() =
+        runTest {
+            val suffix = "a1b2c3d4e5f60789"
+            val jar =
+                PersistentCookieJar(
+                    store = FakeEncryptedCookieStore(),
+                    storeScope = CoroutineScope(Dispatchers.Unconfined),
+                    trustedHosts = { setOf("100.64.0.5", "192.168.1.10") },
+                )
+            jar.useStore("webapp-server")
+            val expired = System.currentTimeMillis() - 60_000L
+            jar.saveFromResponse(
+                "http://100.64.0.5/".toHttpUrl(),
+                listOf(
+                    Cookie
+                        .Builder()
+                        .name("hermes_session_at_$suffix")
+                        .value("at-val")
+                        .expiresAt(expired)
+                        .hostOnlyDomain("100.64.0.5")
+                        .path("/")
+                        .httpOnly()
+                        .build(),
+                    Cookie
+                        .Builder()
+                        .name("hermes_webapp_signin_$suffix")
+                        .value("signin-val")
+                        .expiresAt(expired)
+                        .hostOnlyDomain("100.64.0.5")
+                        .path("/")
+                        .httpOnly()
+                        .build(),
+                ),
+            )
+
+            jar.pruneServerCache()
+            val onLan = jar.loadForRequest("http://192.168.1.10/api/status".toHttpUrl())
+            assertEquals(
+                setOf("hermes_session_at_$suffix", "hermes_webapp_signin_$suffix"),
+                onLan.map { it.name }.toSet(),
+            )
+            assertEquals("at-val", jar.getSessionCookieValue())
         }
 
     @Test

@@ -30,8 +30,9 @@ import com.m57.hermescontrol.PendingNewChatNavigation
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.data.ws.ConnectionStatus
+import com.m57.hermescontrol.notification.DetachedReplyAdmissions
 import com.m57.hermescontrol.notification.ReplyNotificationTracker
-import com.m57.hermescontrol.notification.correlationScopeId
+import com.m57.hermescontrol.notification.replyNotificationScopeId
 import com.m57.hermescontrol.ui.chat.ChatMessage
 import com.m57.hermescontrol.ui.chat.ChatViewModel
 import com.m57.hermescontrol.ui.chat.ClarifyUi
@@ -68,17 +69,23 @@ fun ChatLifecycleEffects(
     // Switch to session from notification/history
     val pendingNavigation = NavigationController.pendingChatNavigation
     val pendingNewChatNavigation = NavigationController.pendingNewChatNavigation
+
+    fun canStart(request: PendingNewChatNavigation): Boolean =
+        (request.scope == null || request.scope == AuthManager.currentDataScope()) && request.canStart()
+
     val tileNavigationAllowed =
         TileNavigationGuard(
-            request = pendingNewChatNavigation,
+            request = pendingNewChatNavigation?.takeIf(::canStart),
             hasUnsentWork = hasUnsentWork,
             deferred = deferTileNavigation || connectionStatus != ConnectionStatus.CONNECTED,
             onConfirm = {
                 // Consume and start in the click itself: consent must not be banked while offline,
                 // where the user could add more work before a later reconnect (#1603).
                 NavigationController.consumePendingNewChatNavigation()?.let { request ->
-                    onClearDraft()
-                    viewModel.startNewChat(request.project)
+                    if (canStart(request)) {
+                        onClearDraft()
+                        viewModel.startNewChat(request.project)
+                    }
                 }
             },
             onCancel = { NavigationController.consumePendingNewChatNavigation() },
@@ -95,7 +102,8 @@ fun ChatLifecycleEffects(
         val newChatRequest = NavigationController.consumePendingNewChatNavigation()
         val request = NavigationController.consumePendingChatNavigation()
         if (newChatRequest != null) {
-            if (newChatRequest.fromTile) onClearDraft()
+            if (!canStart(newChatRequest)) return@LaunchedEffect
+            if (newChatRequest.protectsDraft) onClearDraft()
             viewModel.startNewChat(newChatRequest.project)
             return@LaunchedEffect
         }
@@ -103,7 +111,7 @@ fun ChatLifecycleEffects(
         if (request?.scope != null && request.scope != AuthManager.currentDataScope()) return@LaunchedEffect
         val target = request?.sessionId ?: sessionId
         if (!target.isNullOrBlank()) {
-            viewModel.switchSession(target)
+            viewModel.switchSession(target, readOnly = request?.readOnly == true)
         }
         if (request?.scrollToBottom == true) {
             scrollController.jumpToBottom(animated = false)
@@ -147,8 +155,18 @@ fun ChatLifecycleEffects(
                 }
             }.distinctUntilChanged()
                 .collect { visibleAssistantMsgs ->
-                    val scopeId = correlationScopeId()
+                    val owner = AuthManager.currentDataScope()
+                    val scopeId = owner?.let(::replyNotificationScopeId)
                     for (msg in visibleAssistantMsgs) {
+                        if (owner != null && currentSessionId != null) {
+                            msg.completionId?.let {
+                                DetachedReplyAdmissions.process.markVisible(
+                                    owner,
+                                    currentSessionId,
+                                    it,
+                                )
+                            }
+                        }
                         ReplyNotificationTracker.onMessageVisible(
                             context = context,
                             scopeId = scopeId,
@@ -242,7 +260,7 @@ internal fun TileNavigationGuard(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ): Boolean {
-    if (request?.fromTile != true) return true
+    if (request?.protectsDraft != true) return true
     if (deferred) return false
     if (hasUnsentWork) {
         ConfirmDialog(

@@ -12,7 +12,8 @@ import androidx.test.filters.MediumTest
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.data.ws.ConnectionStatus
 import com.m57.hermescontrol.ui.chat.fullbleed.TranscriptUiState
-import com.m57.hermescontrol.ui.common.ActionProgressController
+import com.m57.hermescontrol.ui.common.HermesUpdateController
+import com.m57.hermescontrol.ui.pet.PetState
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -72,8 +73,10 @@ class ChatScreenTest {
         // ActionProgressDialog collects the controller's StateFlow — a relaxed
         // mock proxy would crash the cast inside collectAsStateWithLifecycle.
         // A real controller (never started here) stays invisible.
-        every { mockViewModel.actionProgress } returns
-            ActionProgressController(scope = CoroutineScope(Dispatchers.Main))
+        every { mockViewModel.serverUpdate } returns
+            HermesUpdateController(scope = CoroutineScope(Dispatchers.Main))
+        every { mockViewModel.petState } returns MutableStateFlow(PetState.IDLE).asStateFlow()
+        every { mockViewModel.petUnread } returns MutableStateFlow(false).asStateFlow()
 
         composeTestRule.setContent {
             ChatScreen(
@@ -123,8 +126,10 @@ class ChatScreenTest {
             ).asStateFlow()
         every { mockViewModel.connectionOperationState } returns
             MutableStateFlow(ConnectionOperationUiState()).asStateFlow()
-        every { mockViewModel.actionProgress } returns
-            ActionProgressController(scope = CoroutineScope(Dispatchers.Main))
+        every { mockViewModel.serverUpdate } returns
+            HermesUpdateController(scope = CoroutineScope(Dispatchers.Main))
+        every { mockViewModel.petState } returns MutableStateFlow(PetState.IDLE).asStateFlow()
+        every { mockViewModel.petUnread } returns MutableStateFlow(false).asStateFlow()
 
         composeTestRule.setContent {
             ChatScreen(

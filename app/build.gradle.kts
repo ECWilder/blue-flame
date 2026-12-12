@@ -15,9 +15,13 @@ android {
     sourceSets.getByName("androidTest").assets.directories.add("$projectDir/schemas")
     sourceSets.getByName("androidTest").assets.directories.add("$projectDir/src/test/resources/tls")
     if (playDistribution) {
+        sourceSets.getByName("main").kotlin.directories.add("src/play/java")
+        sourceSets.getByName("test").kotlin.directories.add("src/testPlay/java")
         for (buildType in listOf("debug", "release")) {
             sourceSets.getByName(buildType).manifest.srcFile("src/play/AndroidManifest.xml")
         }
+    } else {
+        sourceSets.getByName("main").kotlin.directories.add("src/foss/java")
     }
 
     lint {
@@ -164,6 +168,11 @@ dependencies {
     implementation(libs.retrofit.converter.kotlinx.serialization)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.jsch)
+    implementation(libs.unifiedpush.connector) {
+        // androidx.security:security-crypto brings com.google.crypto.tink:tink-android;
+        // exclude the duplicate JVM com.google.crypto.tink:tink artifact.
+        exclude(group = "com.google.crypto.tink", module = "tink")
+    }
 
     // Native Compose LaTeX rendering
     implementation(libs.latex.base)

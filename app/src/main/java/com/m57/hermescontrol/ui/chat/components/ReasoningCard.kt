@@ -52,12 +52,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.m57.hermescontrol.R
 import com.m57.hermescontrol.theme.LocalHermesStatusColors
 import com.m57.hermescontrol.ui.chat.MarkdownText
 import com.m57.hermescontrol.ui.chat.buildHighlightedString
+import com.m57.hermescontrol.util.BidiUtils
 import com.m57.hermescontrol.ui.common.ExpressiveTextButton as TextButton
+
+private val PARAGRAPH_BREAK_RE = Regex("""\n\s*\n""")
+
+/**
+ * Counts logical reasoning steps instead of raw line wraps.
+ * Multi-paragraph traces count non-blank paragraphs; single-paragraph
+ * newline-delimited traces count non-blank lines.
+ */
+internal fun countReasoningSteps(reasoningText: String): Int {
+    val trimmed = reasoningText.trim()
+    if (trimmed.isEmpty()) return 1
+    val paragraphs = trimmed.split(PARAGRAPH_BREAK_RE).count { it.isNotBlank() }
+    if (paragraphs > 1) return paragraphs
+    return trimmed.lineSequence().count { it.isNotBlank() }.coerceAtLeast(1)
+}
 
 /**
  * Collapsible card showing the assistant's reasoning trace
@@ -66,12 +83,14 @@ import com.m57.hermescontrol.ui.common.ExpressiveTextButton as TextButton
  * Styled like a [com.m57.hermescontrol.ui.chat.ToolBubble] chip (same inset,
  * shape, container, and 14dp icon) so thinking aligns with the tool rows.
  *
- * Collapsed: content-width chip "Reasoning · {N} steps" with chevron.
+ * Collapsed: content-width chip ("Thinking…" with a pulsing dot while
+ *            streaming; "Reasoning · {N} steps" once settled) with chevron.
  * Expanded: completed reasoning is Markdown; streaming text stays raw,
  *           capped at ~40% of the
  *           screen height with internal scroll; "Show full" lifts the cap.
  * Long-press anywhere: copies the reasoning trace to the clipboard.
- * Streaming: pulsing indicator at the bottom while [isStreaming].
+ * Streaming: pulsing indicator while [isStreaming] (inline in the header when
+ *            collapsed, at the bottom of the trace when expanded).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -98,7 +117,11 @@ fun ReasoningCard(
             scrollState.scrollTo((scrollState.maxValue * fraction).toInt())
         }
     }
-    val stepCount = remember(reasoningText) { reasoningText.count { it == '\n' } + 1 }
+    val stepCount = remember(reasoningText) { countReasoningSteps(reasoningText) }
+    val streamingTextDirection =
+        remember(reasoningText) {
+            if (BidiUtils.isRtlText(reasoningText)) TextDirection.Rtl else TextDirection.ContentOrLtr
+        }
     val capHeight = with(LocalConfiguration.current) { (screenHeightDp * 0.4f).dp }
 
     val shape = RoundedCornerShape(8.dp)
@@ -141,11 +164,20 @@ fun ReasoningCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = stringResource(R.string.message_reasoning_steps, stepCount),
+                        text =
+                            if (isStreaming) {
+                                stringResource(R.string.chat_agent_status_thinking)
+                            } else {
+                                stringResource(R.string.message_reasoning_steps, stepCount)
+                            },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = if (expanded) Modifier.weight(1f) else Modifier,
                     )
+                    if (isStreaming && !expanded) {
+                        Spacer(Modifier.width(6.dp))
+                        ReasoningPulsingDot()
+                    }
                     if (copied) {
                         Spacer(Modifier.width(4.dp))
                         Text(
@@ -183,7 +215,11 @@ fun ReasoningCard(
                             val statusColors = LocalHermesStatusColors.current
                             Text(
                                 text = buildHighlightedString(reasoningText, searchQuery, isCurrentMatch, statusColors),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        textDirection = streamingTextDirection,
+                                    ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = contentModifier,
                             )

@@ -13,6 +13,7 @@ import com.m57.hermescontrol.data.local.SlashUsageStore
 import com.m57.hermescontrol.data.model.AccountUsageResponse
 import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.data.model.BusySendMode
+import com.m57.hermescontrol.data.model.McpServer
 import com.m57.hermescontrol.data.model.ModelCapabilities
 import com.m57.hermescontrol.data.model.ModelInfoResponse
 import com.m57.hermescontrol.data.model.ModelProvider
@@ -22,6 +23,7 @@ import com.m57.hermescontrol.data.model.ProjectInfo
 import com.m57.hermescontrol.data.model.SessionCompressResponse
 import com.m57.hermescontrol.data.model.SessionMessagesResponse
 import com.m57.hermescontrol.data.model.SessionTimelineEntry
+import com.m57.hermescontrol.data.model.Toolset
 import com.m57.hermescontrol.data.model.UsageSnapshotResponse
 import com.m57.hermescontrol.data.model.launchCwd
 import com.m57.hermescontrol.data.model.parseContextBreakdown
@@ -60,11 +62,15 @@ import com.m57.hermescontrol.data.ws.contract.CommandsCatalogParams
 import com.m57.hermescontrol.data.ws.contract.ConfigGetParams
 import com.m57.hermescontrol.data.ws.contract.ConfigSetParams
 import com.m57.hermescontrol.data.ws.contract.DESKTOP_SESSION_SOURCE
+import com.m57.hermescontrol.data.ws.contract.EmptyParams
 import com.m57.hermescontrol.data.ws.contract.FileAttachParams
 import com.m57.hermescontrol.data.ws.contract.ImageAttachBytesParams
 import com.m57.hermescontrol.data.ws.contract.ImageAttachParams
+import com.m57.hermescontrol.data.ws.contract.PetScaleParams
+import com.m57.hermescontrol.data.ws.contract.PetSlugParams
 import com.m57.hermescontrol.data.ws.contract.ProcessStopParams
 import com.m57.hermescontrol.data.ws.contract.PromptBtwParams
+import com.m57.hermescontrol.data.ws.contract.PromptImageRef
 import com.m57.hermescontrol.data.ws.contract.RpcMethod
 import com.m57.hermescontrol.data.ws.contract.RpcMethods
 import com.m57.hermescontrol.data.ws.contract.SessionBranchParams
@@ -88,12 +94,17 @@ import com.m57.hermescontrol.notification.ReplyNotificationTracker
 import com.m57.hermescontrol.notification.RequestNoticeCoordinator
 import com.m57.hermescontrol.notification.captureTurnBoundary
 import com.m57.hermescontrol.notification.correlationScopeId
+import com.m57.hermescontrol.notification.replyNotificationScopeId
 import com.m57.hermescontrol.profilelock.ProfileLock
 import com.m57.hermescontrol.share.IncomingShare
 import com.m57.hermescontrol.share.describeFailedShares
 import com.m57.hermescontrol.ui.chat.fullbleed.TranscriptUiState
 import com.m57.hermescontrol.ui.chat.tool.ToolViewCache
-import com.m57.hermescontrol.ui.common.ActionProgressController
+import com.m57.hermescontrol.ui.common.HermesUpdateController
+import com.m57.hermescontrol.ui.pet.PetActivity
+import com.m57.hermescontrol.ui.pet.PetActivityController
+import com.m57.hermescontrol.ui.pet.PetState
+import com.m57.hermescontrol.ui.pet.toPetSignals
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -214,10 +225,14 @@ data class ChatUiState(
     val isSending: Boolean = false,
     val busySendMode: BusySendMode = BusySendMode.CORRECT,
     val pendingSends: List<PendingSend> = emptyList(),
+    /** The owner's shared queue is held after a Stop; a Resume or a new prompt releases it. */
+    val queueHeld: Boolean = false,
     val isThinking: Boolean = false,
     val thinkingText: String = "",
     /** True while a recorded voice note uploads for server-side transcription. */
     val isTranscribingVoiceNote: Boolean = false,
+    /** True when viewing a running Cron Inbox transcript where sending is disabled (board #1145). */
+    val isReadOnlyTranscript: Boolean = false,
     val isLoading: Boolean = false,
     val isLoadingOlder: Boolean = false,
     val hasOlderMessages: Boolean = false,
@@ -252,7 +267,6 @@ data class ChatUiState(
     val vaultCodePrompt: VaultCodePromptUi? = null,
     val showSessionPicker: Boolean = false,
     // /update confirm dialog (issue #862) — the command is handled client-side
-    val updateConfirmOpen: Boolean = false,
     // Search state lives in ChatSearchState (searchDelegate.searchState) — a
     // snapshot-backed holder, so search updates don't recompose the whole UI.
     // Cached settings
@@ -273,6 +287,9 @@ data class ChatUiState(
     // Transient nav request from /resume and /history (issue #864): the
     // screen consumes it by navigating to the history tab, then clears it.
     val openHistoryRequested: Boolean = false,
+    // Transient nav requests from /pet and /hatch (issue #2005).
+    val openPetSettingsRequested: Boolean = false,
+    val openPetCreatePrompt: String? = null,
     // In-session model picker (issue #589) — surfaced when the user types /model
     // (or taps the top-bar model chip). Mirror of the global model screen's
     // picker, but the selection hot-swaps the CURRENT session via the slash path.
@@ -648,6 +665,12 @@ class ChatViewModel(
         val owner: SendOwner,
     )
 
+    /** A Stop that asked the owner to hold its queue; a refusal retries it without the hold. */
+    private data class HoldInterrupt(
+        val mainTurnEpoch: Long,
+        val agentSessionId: String,
+    )
+
     private data class PendingSendReservation(
         val pending: PendingSend,
         val userMessage: ChatMessage,
@@ -678,11 +701,15 @@ class ChatViewModel(
     private val settledClarifyIds = SettledClarifyIds()
     private val acceptedTurnEpochById = ConcurrentHashMap<String, Long>()
     private val hardInterruptRequestById = ConcurrentHashMap<String, HardInterruptRequest>()
+    private val holdInterruptById = ConcurrentHashMap<String, HoldInterrupt>()
     private val queuedStagingIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingSendReservationLock = Any()
     private val pendingSendReservations = mutableListOf<PendingSendReservation>()
     private var pendingSendReservationJob: Job? = null
     private var queueDrainJob: Job? = null
+
+    /** Resume sequence captured when Stop held the queue. Older snapshots cannot clear it. */
+    private var queueHoldFence = 0L
 
     /** A host plugin paused the reply (`message.complete` `paused`) and will continue it itself. */
     private var replyPaused = false
@@ -994,7 +1021,7 @@ class ChatViewModel(
      * worker (45s timeout), so the command is intercepted client-side and
      * routed through the same REST action + shared popup as the System screen.
      */
-    val actionProgress = ActionProgressController(scope = viewModelScope)
+    val serverUpdate = HermesUpdateController(scope = viewModelScope)
     private val searchDelegate =
         ChatSearchDelegate(
             scope = viewModelScope,
@@ -1121,6 +1148,15 @@ class ChatViewModel(
             isTestEnvironment = { isTestEnvironment() },
         )
 
+    private val mcpDelegate = ChatMcpDelegate(scope = viewModelScope, ioDispatcher = ioDispatcher)
+    val mcpState: StateFlow<McpQuickToggleUiState> = mcpDelegate.state
+
+    fun openMcpToggle() = mcpDelegate.open()
+
+    fun toggleMcpToolset(toolset: Toolset) = mcpDelegate.toggleToolset(toolset)
+
+    fun toggleMcpServer(server: McpServer) = mcpDelegate.toggleMcpServer(server)
+
     // ── Public state ─────────────────────────────────────────────────────
 
     /**
@@ -1148,7 +1184,24 @@ class ChatViewModel(
             TranscriptUiState.resolve(_uiState.value, _timelineState.value, _streamingState.value, null, null),
         )
 
+    private val petActivityController = PetActivityController(viewModelScope)
+    val petActivity: StateFlow<PetActivity> = petActivityController.activity
+    val petState: StateFlow<PetState> = petActivityController.state
+    val petUnread: StateFlow<Boolean> = petActivityController.unread
+
+    fun setPetChatVisible(visible: Boolean) = petActivityController.setChatVisible(visible)
+
+    fun clearPetUnread() = petActivityController.clearUnread()
+
     init {
+        viewModelScope.launch {
+            combine(_uiState, _streamingState) { chat, streaming ->
+                chat.toPetSignals(streaming)
+            }.distinctUntilChanged().collect { signals ->
+                petActivityController.onChatSnapshot(signals)
+            }
+        }
+
         // Parse tool payloads off the main thread before the transcript
         // composes them (issue #1327); ToolBubble then reads a cache hit.
         viewModelScope.launch(searchDispatcher) {
@@ -1533,6 +1586,7 @@ class ChatViewModel(
         // finalized/orphan message carries the latest reasoning text.
         when (effectiveEvent) {
             is WsEvent.MessageStart,
+            is WsEvent.MessageInterim,
             is WsEvent.MessageComplete,
             is WsEvent.MessageDone,
             is WsEvent.ToolStart,
@@ -1652,6 +1706,11 @@ class ChatViewModel(
                     refreshSendReceipts()
                 }
                 streamingController.resetStreaming()
+            }
+
+            is WsEvent.MessageInterim -> {
+                if (isCurrentSession(event.sessionId)) mainTurnBusy = true
+                streamingController.clearStreamingBuffers()
             }
 
             is WsEvent.ToolStart -> {
@@ -2267,13 +2326,20 @@ class ChatViewModel(
         result: Map<String, Any?>,
         runtimeId: String,
     ) {
-        if (_uiState.value.clarifyRequest != null) return
         val prompts = result["prompts"] as? List<*> ?: return
         for (item in prompts) {
             val prompt = item as? Map<*, *> ?: continue
-            if (prompt["kind"] != "clarify") continue
-            surfacePendingClarify(prompt, runtimeId)
-            if (_uiState.value.clarifyRequest != null) return
+            when (prompt["kind"]) {
+                "clarify" -> {
+                    if (_uiState.value.clarifyRequest == null) {
+                        surfacePendingClarify(prompt, runtimeId)
+                    }
+                }
+
+                "approval" -> {
+                    approvalsDelegate.maybeSurfacePendingApproval(prompt, runtimeId)
+                }
+            }
         }
     }
 
@@ -2381,6 +2447,7 @@ class ChatViewModel(
                     }
                 }
                 markPendingSend(messageId, PendingSendState.ACCEPTED)
+                if (method == WsMethods.PROMPT_SUBMIT) setQueueHeld(false)
                 if (sendStore.all().any { it.id == messageId && lastMainCompletionAt >= it.createdAt }) {
                     refreshSendReceipts()
                 }
@@ -2447,6 +2514,7 @@ class ChatViewModel(
                 }
                 val storageId = resultMap["stored_session_id"] as? String ?: runtimeId
                 runtimeSessionId = runtimeId
+                applyQueueHeld(resultMap, Long.MAX_VALUE)
                 mintInFlight = null
                 connectionOperationDelegate.bindSession(runtimeId)
                 fetchCommandCatalog()
@@ -2610,6 +2678,7 @@ class ChatViewModel(
                 }
                 runtimeSessionId = runtimeId
                 Log.i(TAG, "session.resume bound runtime after ${resumeElapsedMs()}ms")
+                applyQueueHeld(resultMap, resumeRequest.resumeSequence)
                 connectionOperationDelegate.bindSession(runtimeId)
                 fetchCommandCatalog()
                 val running = resultMap["running"] as? Boolean
@@ -2728,6 +2797,7 @@ class ChatViewModel(
             }
 
             WsMethods.SESSION_INTERRUPT -> {
+                holdInterruptById.remove(id)
                 val hardInterrupt = hardInterruptRequestById.remove(id)
                 val status = rpcResultMap(result)?.get("status")
                 val targetsCurrentTurn = hardInterrupt == null || hardInterrupt.mainTurnEpoch == mainTurnEpoch
@@ -2916,6 +2986,25 @@ class ChatViewModel(
             return
         }
         val method = idToMethod.remove(id) ?: return
+        val errorCode =
+            (error as? JsonRpcError)?.code
+                ?: (error as? Map<*, *>)?.get("code") as? Int
+        holdInterruptById.remove(id)?.let { held ->
+            setQueueHeld(false)
+            // An owner that predates the hold refuses `hold_queue`; still stop the turn.
+            if (errorCode == 4001 &&
+                held.mainTurnEpoch == mainTurnEpoch &&
+                held.agentSessionId == runtimeSessionId
+            ) {
+                viewModelScope.launch(ioDispatcher) {
+                    wsClient.send(
+                        RpcMethods.SESSION_INTERRUPT,
+                        SessionInterruptParams(held.agentSessionId),
+                        onSent = { retryId -> trackRequest(retryId, WsMethods.SESSION_INTERRUPT) },
+                    )
+                }
+            }
+        }
         // A failed catalog fetch releases the coalescing guard so a later trigger can retry.
         if (method == WsMethods.COMMANDS_CATALOG) settleCatalogRequest(id)
         val request = sessionRequestById.remove(id)
@@ -3900,9 +3989,9 @@ class ChatViewModel(
      *    queue the prompt into [pendingInitialPrompt] to be dispatched as soon as
      *    SESSION_CREATE resolves (issue #969).
      * 4. Persist user message to DB
-     * 5. For each image → await `image.attach_bytes` (requires session_id)
+     * 5. Upload images; legacy queues them, session authority returns refs for this turn
      * 6. For each file → await `file.attach` (requires session_id), collect @file: refs
-     * 7. Send `prompt.submit` with text + @file: refs — images auto-picked up by backend
+     * 7. Send `prompt.submit` with text + @file: refs and any authority image refs
      */
     fun sendMessage(
         text: String,
@@ -4301,7 +4390,8 @@ class ChatViewModel(
     }
 
     private fun canSubmitMessage(): Boolean =
-        _uiState.value.pendingReasoningLevel == null &&
+        !_uiState.value.isReadOnlyTranscript &&
+            _uiState.value.pendingReasoningLevel == null &&
             wsClient.connectionStatus.value == ConnectionStatus.CONNECTED &&
             (
                 (_uiState.value.isSessionReady && runtimeSessionId != null) ||
@@ -4361,6 +4451,9 @@ class ChatViewModel(
         // PR #1254: callers draining FIFO work retain ownership until preparation/enqueue ends.
         return viewModelScope.launch(ioDispatcher) {
             val fileRefs = mutableListOf<String>()
+            val imageRefs = mutableListOf<PromptImageRef>()
+            val hasImages = attachments.any { it.isImage }
+            val authorityImages = hasImages && wsClient.sessionAuthority
             val preparedAttachments = mutableListOf<PreparedAttachment>()
             val keptStagingPaths = mutableSetOf<String>()
             var receiptCommitted = outboundAlreadyStarted
@@ -4494,6 +4587,10 @@ class ChatViewModel(
                     try {
                         val staged = prepared.staged
                         if (staged != null && attachment.isImage) {
+                            if (authorityImages) {
+                                imageRefs += requireImageRef(staged.path, staged.mimeType)
+                                continue
+                            }
                             val deferred =
                                 enqueueOwned {
                                     wsClient.requestTyped(
@@ -4550,9 +4647,11 @@ class ChatViewModel(
                             val response = deferred.await()
                             val result = if (response is JsonElement) response.toAny() else response
 
-                            @Suppress("UNCHECKED_CAST")
-                            val ok = (result as? Map<String, Any?>)?.get("attached") as? Boolean
-                            if (ok != true) error("Image attachment was not accepted")
+                            val reply = result as? Map<*, *> ?: error("Invalid image attachment response")
+                            if (reply["attached"] != true) error("Image attachment was not accepted")
+                            if (authorityImages) {
+                                imageRefs += requireImageRef(reply["path"] as? String, reply["mime"] as? String)
+                            }
                         } else {
                             val deferred =
                                 enqueueOwned {
@@ -4639,23 +4738,50 @@ class ChatViewModel(
                     if (!queued) prepareTurnCorrelation(owner.storageSessionId)
                     val sent =
                         enqueueOwned {
-                            wsClient.sendMessage(
-                                owner.agentSessionId,
-                                fullText,
-                                onSent = { id ->
-                                    submitted = true
-                                    trackOutgoingRequest(
-                                        id,
+                            if (hasImages && authorityImages != wsClient.sessionAuthority) {
+                                // Don't submit a text-only turn if the socket changed routes after staging.
+                                failOutgoingBeforeSubmit(
+                                    msgToPersist.id,
+                                    getApplication<Application>().getString(R.string.chat_pending_rejected),
+                                    dispatchGeneration,
+                                )
+                                return@enqueueOwned false
+                            }
+                            val onSent: (String) -> Unit = { id ->
+                                submitted = true
+                                trackOutgoingRequest(
+                                    id,
+                                    msgToPersist.id,
+                                    WsMethods.PROMPT_SUBMIT,
+                                    dispatchGeneration,
+                                    owner.storageSessionId,
+                                )
+                            }
+                            if (imageRefs.isEmpty()) {
+                                if (wsClient.sessionAuthority) {
+                                    wsClient.sendMessage(
+                                        owner.agentSessionId,
+                                        fullText,
+                                        onSent,
+                                        queued,
                                         msgToPersist.id,
-                                        WsMethods.PROMPT_SUBMIT,
-                                        dispatchGeneration,
-                                        owner.storageSessionId,
                                     )
-                                },
-                                queued = queued,
-                            )
+                                } else {
+                                    wsClient.sendMessage(owner.agentSessionId, fullText, onSent, queued)
+                                }
+                            } else {
+                                wsClient.sendMessageWithImages(
+                                    owner.agentSessionId,
+                                    fullText,
+                                    imageRefs,
+                                    onSent,
+                                    queued,
+                                    msgToPersist.id,
+                                )
+                            }
+                            true
                         }
-                    if (sent == null) return@launch
+                    if (sent != true) return@launch
                 }
                 if (onSubmitted != null) {
                     withCurrentSendOwner(owner) {
@@ -4721,6 +4847,14 @@ class ChatViewModel(
                 )
             }
         }
+    }
+
+    private fun requireImageRef(
+        path: String?,
+        mime: String?,
+    ): PromptImageRef {
+        require(!path.isNullOrBlank() && !mime.isNullOrBlank()) { "Gateway returned no image path or MIME type" }
+        return PromptImageRef(path, mime)
     }
 
     /**
@@ -4960,7 +5094,7 @@ class ChatViewModel(
 
         if (CommandBlocklist.contains(command)) {
             addAssistantMessage(
-                "${command.split(" ", limit = 2)[0]} is not supported on mobile",
+                "${CommandBlocklist.blockedLabel(command)} is not supported on mobile",
             )
             return
         }
@@ -5015,7 +5149,7 @@ class ChatViewModel(
             }
 
             is SlashResult.Update -> {
-                openUpdateConfirm()
+                serverUpdate.openConfirmation()
             }
 
             is SlashResult.OpenHistory -> {
@@ -5043,6 +5177,14 @@ class ChatViewModel(
 
             is SlashResult.Compress -> {
                 compressSession(result.focusTopic)
+            }
+
+            is SlashResult.Pet -> {
+                handlePetSlashCommand(result.action)
+            }
+
+            is SlashResult.Hatch -> {
+                _uiState.update { it.copy(openPetCreatePrompt = result.prompt) }
             }
 
             is SlashResult.RpcDispatch -> {
@@ -5269,43 +5411,6 @@ class ChatViewModel(
     // interactive + session-exiting → guaranteed 45s timeout). Intercept it
     // client-side: confirm, then trigger the same REST action the System
     // screen uses and track it in the shared ActionProgressDialog.
-
-    fun openUpdateConfirm() {
-        _uiState.update { it.copy(updateConfirmOpen = true) }
-    }
-
-    fun closeUpdateConfirm() {
-        _uiState.update { it.copy(updateConfirmOpen = false) }
-    }
-
-    /**
-     * Run the backend update: `POST /api/hermes/update` returns immediately
-     * (`{ok, name}`) while `hermes update` runs in the background, so
-     * [actionProgress] polls its status log until it exits and the popup shows
-     * the live tail + final state.
-     */
-    fun applyUpdate() {
-        actionProgress.open()
-        viewModelScope.launch(ioDispatcher) {
-            val result = safeApiCall { ApiClient.hermesApi.updateHermes() }
-            when (result) {
-                is NetworkResult.Success -> {
-                    val name = result.data.name
-                    if (name != null) {
-                        actionProgress.markStarted(name)
-                    } else {
-                        actionProgress.fail(
-                            "Update started but the backend did not report an action name",
-                        )
-                    }
-                }
-
-                is NetworkResult.Failure -> {
-                    actionProgress.fail("Failed to start update: ${result.error.message}")
-                }
-            }
-        }
-    }
 
     /**
      * Fork the active conversation via the lightweight session.branch_whole WS RPC (issue #1289).
@@ -5717,7 +5822,12 @@ class ChatViewModel(
                         offset = 0,
                         latestPaging = latestPaging,
                         liveMessages = emptyList(),
-                        activeReplyTarget = ReplyNotificationTracker.getActiveTarget(getApplication()),
+                        activeReplyTarget =
+                            ReplyNotificationTracker.getTarget(
+                                getApplication(),
+                                replyNotificationScopeId(),
+                                sessionId,
+                            ),
                         mediaUrl = ::gatewayMediaUrl,
                     )
                 }
@@ -5850,13 +5960,71 @@ class ChatViewModel(
             sendStore.park(sendScope(), storageId)
             publishPendingSends()
         }
+        // Stop holds the owner's shared queue; send-now keeps its plain interrupt.
+        val epoch = mainTurnEpoch
+        val hold = wsClient.sessionAuthority
+        if (hold) {
+            // A resume that started at or before this Stop cannot clear the hold.
+            queueHoldFence = activeResumeRequestSequence
+            setQueueHeld(true)
+        }
         viewModelScope.launch(ioDispatcher) {
             wsClient.send(
                 RpcMethods.SESSION_INTERRUPT,
-                SessionInterruptParams(sessionId),
-                onSent = { id -> trackRequest(id, WsMethods.SESSION_INTERRUPT) },
+                SessionInterruptParams(sessionId, holdQueue = hold),
+                onSent = { id ->
+                    trackRequest(id, WsMethods.SESSION_INTERRUPT)
+                    if (hold) holdInterruptById[id] = HoldInterrupt(epoch, sessionId)
+                },
             )
         }
+    }
+
+    /** Release a Stop's hold on the owner's shared queue and continue this device's parked sends. */
+    fun resumeQueue() {
+        val sessionId = runtimeSessionId ?: return
+        if (!wsClient.sessionAuthority) {
+            setQueueHeld(false)
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                wsClient.call(RpcMethods.PROMPT_RESUME_QUEUE, SessionIdParams(sessionId))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Could not resume the queue: ${e.message ?: e.javaClass.simpleName}",
+                    )
+                }
+                return@launch
+            }
+            setQueueHeld(false)
+            _uiState.value.currentSessionId?.let { storageId ->
+                sendStore.unpark(sendScope(), storageId)
+                publishPendingSends()
+                drainPendingQueue()
+            }
+        }
+    }
+
+    private fun setQueueHeld(held: Boolean) {
+        if (_uiState.value.queueHeld == held) return
+        _uiState.update { it.copy(queueHeld = held) }
+    }
+
+    /**
+     * Owner snapshots are the source of truth, except a snapshot that started before this
+     * Stop: that one cannot lift the hold the Stop just set (#1142).
+     */
+    private fun applyQueueHeld(
+        result: Map<String, Any?>?,
+        snapshotSequence: Long,
+    ) {
+        if (result == null) return
+        val held = result.containsKey("queue_held") && result["queue_held"] as? Boolean == true
+        if (!held && _uiState.value.queueHeld && snapshotSequence <= queueHoldFence) return
+        setQueueHeld(held)
     }
 
     /**
@@ -6191,6 +6359,8 @@ class ChatViewModel(
             SlashResult.Interrupt,
             SlashResult.Stop,
             is SlashResult.QueueManage,
+            is SlashResult.Pet,
+            is SlashResult.Hatch,
             -> false
 
             else -> true
@@ -6240,6 +6410,29 @@ class ChatViewModel(
                     _uiState.update { it.copy(isLoading = false) }
                 }
             }
+        }
+    }
+
+    internal fun onChatTitleRenamed(
+        owner: DataScope,
+        sessionId: String,
+        title: String,
+    ) {
+        if (AuthManager.currentDataScope() != owner) return
+        _uiState.update { state ->
+            state.copy(
+                chatTitle = if (state.currentSessionId == sessionId) title else state.chatTitle,
+                sessions = state.sessions.map { if (it.id == sessionId) it.copy(title = title) else it },
+            )
+        }
+    }
+
+    internal fun onChatArchived(
+        owner: DataScope,
+        sessionId: String,
+    ) {
+        if (AuthManager.currentDataScope() == owner && _uiState.value.currentSessionId == sessionId) {
+            createNewSession()
         }
     }
 
@@ -6648,7 +6841,12 @@ class ChatViewModel(
                                         liveMessages = _uiState.value.messages,
                                         isPagingOlder = true,
                                         stableRowIds = true,
-                                        activeReplyTarget = ReplyNotificationTracker.getActiveTarget(getApplication()),
+                                        activeReplyTarget =
+                                            ReplyNotificationTracker.getTarget(
+                                                getApplication(),
+                                                replyNotificationScopeId(),
+                                                sessionId,
+                                            ),
                                         mediaUrl = ::gatewayMediaUrl,
                                     )
                                 }
@@ -6710,8 +6908,16 @@ class ChatViewModel(
         }
     }
 
-    fun switchSession(sessionId: String) {
-        if (sessionId == _uiState.value.currentSessionId) return
+    fun switchSession(
+        sessionId: String,
+        readOnly: Boolean = false,
+    ) {
+        if (sessionId == _uiState.value.currentSessionId) {
+            if (_uiState.value.isReadOnlyTranscript != readOnly) {
+                _uiState.update { it.copy(isReadOnlyTranscript = readOnly) }
+            }
+            return
+        }
 
         // The id came from the gateway's own session list / picker — its row
         // is expected to exist, so resume it optimistically on reconnect even
@@ -6726,7 +6932,7 @@ class ChatViewModel(
                 .find { it.id == sessionId }
                 ?.title
                 .orEmpty()
-        val generation = resetSessionState(sessionId, title, isLoading = true)
+        val generation = resetSessionState(sessionId, title, isLoading = true, isReadOnlyTranscript = readOnly)
         AuthManager.setLastOpenedSessionId(sessionId)
         viewModelScope.launch {
             // Warm-cache fast-path (desktop parity): paint the cached Room
@@ -7067,7 +7273,12 @@ class ChatViewModel(
                                         serverOffset,
                                         useLatest,
                                         current,
-                                        activeReplyTarget = ReplyNotificationTracker.getActiveTarget(getApplication()),
+                                        activeReplyTarget =
+                                            ReplyNotificationTracker.getTarget(
+                                                getApplication(),
+                                                replyNotificationScopeId(),
+                                                sessionId,
+                                            ),
                                         mediaUrl = ::gatewayMediaUrl,
                                     )
                                 } ?: return@launch
@@ -7138,10 +7349,12 @@ class ChatViewModel(
         val scopedPending =
             sendStore.all().filter { it.scope == scope && it.sessionId == sessionId }
         val pageRowIds = page.mapNotNull { it.serverRowId }.toSet()
-        // Canonical rows can prove restored receipts by exact row identity.
+        val pageSubmissionIds = page.mapNotNull { it.submissionId }.toSet()
+        // Canonical rows can prove restored receipts by exact row or submission identity.
         (
             pendingSendIdsConfirmedByDurableAliases(aliases + page, scopedPending) +
-                pendingSendIdsConfirmedByRowIds(pageRowIds, scopedPending)
+                pendingSendIdsConfirmedByRowIds(pageRowIds, scopedPending) +
+                pendingSendIdsConfirmedBySubmissionIds(pageSubmissionIds, scopedPending)
         ).forEach(::removePendingSend)
         publishPendingSends()
         drainPendingQueue()
@@ -7317,6 +7530,7 @@ class ChatViewModel(
         sessionId: String?,
         title: String,
         isLoading: Boolean,
+        isReadOnlyTranscript: Boolean = false,
     ): Long {
         val generation = ++sessionGeneration
         replyPauseJob?.cancel()
@@ -7375,6 +7589,7 @@ class ChatViewModel(
                 messages = emptyList(),
                 isSessionReady = false,
                 isDraftSession = false,
+                isReadOnlyTranscript = isReadOnlyTranscript,
                 currentSessionId = sessionId,
                 composerScope = composerScope,
                 composerSessionId = sessionId,
@@ -7382,6 +7597,7 @@ class ChatViewModel(
                 chatTitle = title,
                 isAgentTyping = false,
                 isSending = false,
+                queueHeld = false,
                 isThinking = false,
                 thinkingText = "",
                 isLoading = isLoading,
@@ -7750,7 +7966,12 @@ class ChatViewModel(
                                         useLatest,
                                         current,
                                         isPagingOlder = true,
-                                        activeReplyTarget = ReplyNotificationTracker.getActiveTarget(getApplication()),
+                                        activeReplyTarget =
+                                            ReplyNotificationTracker.getTarget(
+                                                getApplication(),
+                                                replyNotificationScopeId(),
+                                                sessionId,
+                                            ),
                                         mediaUrl = ::gatewayMediaUrl,
                                     )
                                 } ?: return@launch
@@ -7875,7 +8096,12 @@ class ChatViewModel(
                                     current,
                                     // Sync fetches recent replies, so confirm live completion identities.
                                     isPagingOlder = false,
-                                    activeReplyTarget = ReplyNotificationTracker.getActiveTarget(getApplication()),
+                                    activeReplyTarget =
+                                        ReplyNotificationTracker.getTarget(
+                                            getApplication(),
+                                            replyNotificationScopeId(),
+                                            sessionId,
+                                        ),
                                     mediaUrl = ::gatewayMediaUrl,
                                 )
                             } ?: return@launch
@@ -8586,6 +8812,68 @@ class ChatViewModel(
     /** Consume the /resume · /history navigation request (issue #864). */
     fun consumeOpenHistoryRequest() {
         _uiState.update { it.copy(openHistoryRequested = false) }
+    }
+
+    /** Consume the /pet settings navigation request (issue #2005). */
+    fun consumeOpenPetSettingsRequest() {
+        _uiState.update { it.copy(openPetSettingsRequested = false) }
+    }
+
+    /** Consume the /hatch create navigation request (issue #2005). */
+    fun consumeOpenPetCreateRequest() {
+        _uiState.update { it.copy(openPetCreatePrompt = null) }
+    }
+
+    /** Post a plain local SYSTEM notice (displayKind = null so FullBleedChatList renders it, #1870). */
+    fun postLocalNotice(text: String) {
+        addSystemMessage(text)
+    }
+
+    private fun handlePetSlashCommand(action: PetSlashAction) {
+        when (action) {
+            PetSlashAction.OpenSettings -> {
+                _uiState.update { it.copy(openPetSettingsRequested = true) }
+            }
+
+            PetSlashAction.Disable -> {
+                viewModelScope.launch(ioDispatcher) {
+                    try {
+                        wsClient.call(RpcMethods.PET_DISABLE, EmptyParams)
+                        addSystemMessage("Pet disabled")
+                    } catch (e: Exception) {
+                        addSystemMessage("Could not disable pet: ${e.message ?: "request failed"}")
+                    }
+                }
+            }
+
+            is PetSlashAction.Select -> {
+                viewModelScope.launch(ioDispatcher) {
+                    try {
+                        val res = wsClient.call(RpcMethods.PET_SELECT, PetSlugParams(slug = action.slug))
+                        val label = res.displayName?.takeIf { it.isNotBlank() } ?: res.slug.ifBlank { action.slug }
+                        addSystemMessage("Switched pet to $label")
+                    } catch (e: Exception) {
+                        addSystemMessage("Could not select pet '${action.slug}': ${e.message ?: "request failed"}")
+                    }
+                }
+            }
+
+            is PetSlashAction.SetScale -> {
+                val clamped = action.scale.coerceIn(0.1, 3.0)
+                viewModelScope.launch(ioDispatcher) {
+                    try {
+                        val res = wsClient.call(RpcMethods.PET_SCALE, PetScaleParams(scale = clamped))
+                        addSystemMessage(String.format(java.util.Locale.US, "Pet scale set to %.2fx", res.scale))
+                    } catch (e: Exception) {
+                        addSystemMessage("Could not update pet scale: ${e.message ?: "request failed"}")
+                    }
+                }
+            }
+
+            is PetSlashAction.InvalidScale -> {
+                addSystemMessage("Usage: /pet scale <0.1-3.0>")
+            }
+        }
     }
 
     // ── Approval flow ───────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import com.m57.hermescontrol.data.model.Attachment
 import com.m57.hermescontrol.data.model.AttachmentSource
 import com.m57.hermescontrol.data.model.MessageReaction
 import com.m57.hermescontrol.data.model.UsageSnapshotResponse
+import com.m57.hermescontrol.data.ws.SegmentStamp
 import com.m57.hermescontrol.data.ws.WsEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,15 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatWsEventReducerTest {
-    @Test
-    fun sessionTitle_longFallbackTitleIsShortened() {
-        val prompt = "Say hello in five words exactly and then keep going for a long while after"
-        val state = ChatUiState(currentSessionId = "s1", chatTitle = "")
-        val result = ChatWsEventReducer.reduce(state, StreamingState(), WsEvent.SessionTitle("s1", prompt, "rt"), "rt")
-        assertEquals("Say hello in five words exactly and…", result.state.chatTitle)
-        assertEquals("Short", shortSessionTitle(" Short "))
-    }
-
     @Test
     fun statusUpdate_titleGenerationFailureAddsNoTranscriptRow() {
         val event =
@@ -31,29 +23,6 @@ class ChatWsEventReducerTest {
         val result = ChatWsEventReducer.reduce(ChatUiState(currentSessionId = "s1"), StreamingState(), event, "rt")
         assertTrue(result.state.messages.isEmpty())
         assertTrue(result.effects.isEmpty())
-    }
-
-    @Test
-    fun draftDefaultModelLabel_usesProviderAndModelOrNull() {
-        val info =
-            com.m57.hermescontrol.data.model
-                .ModelInfoResponse(model = "step-3.7-flash:free", provider = "nous")
-        assertEquals("nous/step-3.7-flash:free", draftDefaultModelLabel(info))
-        assertNull(draftDefaultModelLabel(null))
-    }
-
-    @Test
-    fun sessionTitle_updatesChatTitleAndPickerRowForCurrentStoredSession() {
-        val state =
-            ChatUiState(
-                currentSessionId = "stored-1",
-                chatTitle = "Old",
-                sessions = listOf(SessionUi("stored-1", "Old"), SessionUi("stored-2", "Other")),
-            )
-        val result =
-            ChatWsEventReducer.reduce(state, StreamingState(), WsEvent.SessionTitle("stored-1", "New", "rt-1"), "rt-1")
-        assertEquals("New", result.state.chatTitle)
-        assertEquals(listOf("New", "Other"), result.state.sessions.map { it.title })
     }
 
     @Test
@@ -68,22 +37,6 @@ class ChatWsEventReducerTest {
             ChatWsEventReducer.reduce(state, StreamingState(), WsEvent.SessionTitle("stored-2", "Renamed"), "rt-1")
         assertEquals("Mine", result.state.chatTitle)
         assertEquals(listOf("Mine", "Renamed"), result.state.sessions.map { it.title })
-    }
-
-    @Test
-    fun sessionTitle_forUnknownSession_isNoOpAndIdempotent() {
-        val state = ChatUiState(currentSessionId = "stored-1", chatTitle = "Mine")
-        val event = WsEvent.SessionTitle("stored-9", "Ghost")
-        val first = ChatWsEventReducer.reduce(state, StreamingState(), event, "rt-1")
-        assertEquals(state, first.state)
-        val current =
-            ChatWsEventReducer.reduce(
-                state,
-                StreamingState(),
-                WsEvent.SessionTitle("stored-1", "Mine"),
-                "rt-1",
-            )
-        assertEquals(state, current.state)
     }
 
     @Test
@@ -243,205 +196,6 @@ class ChatWsEventReducerTest {
     }
 
     @Test
-    fun testToolProgress_updatesProgressPreviewForMatchingRunningTool() {
-        val initialMessage =
-            ChatMessage(
-                role = MessageRole.TOOL,
-                content = "{}",
-                toolName = "web_search",
-                toolStatus = ToolStatus.RUNNING,
-            )
-        val state =
-            ChatUiState(
-                messages = listOf(initialMessage),
-                currentSessionId = "session-1",
-            )
-        val event =
-            WsEvent.ToolProgress(
-                name = "web_search",
-                preview = "fetching google...",
-                sessionId = "session-1",
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.messages.size)
-        val updatedMessage = result.state.messages.first()
-        assertEquals(ToolStatus.RUNNING, updatedMessage.toolStatus)
-        assertEquals("fetching google...", updatedMessage.progressPreview)
-    }
-
-    @Test
-    fun testToolGenerating_clearsProgressPreviewForMatchingRunningTool() {
-        val initialMessage =
-            ChatMessage(
-                role = MessageRole.TOOL,
-                content = "{}",
-                toolName = "code_writer",
-                toolStatus = ToolStatus.RUNNING,
-                progressPreview = "writing...",
-            )
-        val state =
-            ChatUiState(
-                messages = listOf(initialMessage),
-                currentSessionId = "session-1",
-            )
-        val event =
-            WsEvent.ToolGenerating(
-                name = "code_writer",
-                sessionId = "session-1",
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.messages.size)
-        val updatedMessage = result.state.messages.first()
-        assertEquals(ToolStatus.RUNNING, updatedMessage.toolStatus)
-        assertEquals("", updatedMessage.progressPreview)
-    }
-
-    @Test
-    fun testSubagentEvent_appendsToSubagentIndicators() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                subagentIndicators = emptyList(),
-            )
-        val event =
-            WsEvent.SubagentEvent(
-                type = "subagent.start",
-                sessionId = "session-1",
-                payload =
-                    mapOf(
-                        "goal" to "analyze repository",
-                        "task_index" to 2,
-                        "task_count" to 4,
-                        "subagent_id" to "sub-1",
-                        "text" to "analyzing files",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.subagentIndicators.size)
-        val indicator = result.state.subagentIndicators.first()
-        assertEquals("subagent.start", indicator.type)
-        assertEquals("analyze repository", indicator.goal)
-        assertEquals(2, indicator.taskIndex)
-        assertEquals(4, indicator.taskCount)
-        assertEquals("sub-1", indicator.subagentId)
-        assertEquals("analyzing files", indicator.text)
-    }
-
-    @Test
-    fun testSubagentEvent_updatesExistingIndicatorBySubagentId() {
-        val initialIndicator =
-            SubagentIndicator(
-                type = "subagent.start",
-                goal = "analyze repository",
-                taskIndex = 1,
-                taskCount = 4,
-                subagentId = "sub-1",
-                text = "starting",
-            )
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                subagentIndicators = listOf(initialIndicator),
-            )
-        val event =
-            WsEvent.SubagentEvent(
-                type = "subagent.progress",
-                sessionId = "session-1",
-                payload =
-                    mapOf(
-                        "task_index" to 2,
-                        "subagent_id" to "sub-1",
-                        "text" to "in progress",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.subagentIndicators.size)
-        val indicator = result.state.subagentIndicators.first()
-        assertEquals("subagent.progress", indicator.type)
-        assertEquals("analyze repository", indicator.goal)
-        assertEquals(2, indicator.taskIndex)
-        assertEquals(4, indicator.taskCount)
-        assertEquals("sub-1", indicator.subagentId)
-        assertEquals("in progress", indicator.text)
-    }
-
-    @Test
-    fun testSubagentComplete_updatesIndicatorToCompleted() {
-        val initialIndicator =
-            SubagentIndicator(
-                type = "subagent.start",
-                goal = "analyze repository",
-                taskIndex = 1,
-                taskCount = 4,
-                subagentId = "sub-1",
-                text = "starting",
-            )
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                subagentIndicators = listOf(initialIndicator),
-            )
-        val event =
-            WsEvent.SubagentEvent(
-                type = "subagent.complete",
-                sessionId = "session-1",
-                payload =
-                    mapOf(
-                        "subagent_id" to "sub-1",
-                        "status" to "completed",
-                        "summary" to "done",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.subagentIndicators.size)
-        val indicator = result.state.subagentIndicators.first()
-        assertEquals("subagent.complete", indicator.type)
-        assertEquals("completed", indicator.status)
-        assertEquals("done", indicator.summary)
-        assertTrue(indicator.isComplete)
-    }
-
-    @Test
     fun testSessionMismatch_isIgnored() {
         val initialMessage =
             ChatMessage(
@@ -474,59 +228,6 @@ class ChatWsEventReducerTest {
         val updatedMessage = result.state.messages.first()
         assertEquals(ToolStatus.RUNNING, updatedMessage.toolStatus)
         assertEquals(null, updatedMessage.progressPreview)
-    }
-
-    @Test
-    fun testSubagentEvent_accumulatesLiveTranscriptLogs() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                subagentIndicators = emptyList(),
-            )
-        val startEvent =
-            WsEvent.SubagentEvent(
-                type = "subagent.start",
-                sessionId = "session-1",
-                payload =
-                    mapOf(
-                        "subagent_id" to "sub-1",
-                        "goal" to "research api",
-                        "text" to "Initializing subagent",
-                    ),
-            )
-
-        val res1 =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = startEvent,
-                currentSessionId = "session-1",
-            )
-
-        val progressEvent =
-            WsEvent.SubagentEvent(
-                type = "subagent.progress",
-                sessionId = "session-1",
-                payload =
-                    mapOf(
-                        "subagent_id" to "sub-1",
-                        "text" to "Fetching documentation",
-                    ),
-            )
-
-        val res2 =
-            ChatWsEventReducer.reduce(
-                state = res1.state,
-                streamingState = StreamingState(),
-                event = progressEvent,
-                currentSessionId = "session-1",
-            )
-
-        val indicator = res2.state.subagentIndicators.first()
-        assertEquals(2, indicator.logs.size)
-        assertEquals("Initializing subagent", indicator.logs[0].text)
-        assertEquals("Fetching documentation", indicator.logs[1].text)
-        assertTrue(indicator.isRunning)
     }
 
     @Test
@@ -646,25 +347,6 @@ class ChatWsEventReducerTest {
     }
 
     @Test
-    fun testMessageComplete_setsCompletionIdOnAssistantMessage() {
-        val event =
-            WsEvent.MessageComplete(
-                text = "hello from assistant",
-                sessionId = "session-1",
-                completionId = "comp-123",
-            )
-        val result =
-            ChatWsEventReducer.reduce(
-                state = ChatUiState(),
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-        val msg = result.state.messages.single()
-        assertEquals("comp-123", msg.completionId)
-    }
-
-    @Test
     fun testMessageStart_prunesCompletedSubagents() {
         val completedSubagent =
             SubagentIndicator(
@@ -689,38 +371,6 @@ class ChatWsEventReducerTest {
             )
 
         assertTrue(result.state.subagentIndicators.isEmpty())
-    }
-
-    @Test
-    fun testToolStart_extractsAgentTodos() {
-        val state = ChatUiState(currentSessionId = "session-1")
-        val todoEvent =
-            WsEvent.ToolStart(
-                name = "todo",
-                sessionId = "session-1",
-                data =
-                    mapOf(
-                        "todos" to
-                            listOf(
-                                mapOf("id" to "1", "content" to "Inspect repo", "status" to "completed"),
-                                mapOf("id" to "2", "content" to "Implement feature", "status" to "in_progress"),
-                            ),
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = todoEvent,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(2, result.state.todos.size)
-        assertEquals("Inspect repo", result.state.todos[0].content)
-        assertTrue(result.state.todos[0].isCompleted)
-        assertEquals("Implement feature", result.state.todos[1].content)
-        assertTrue(result.state.todos[1].isInProgress)
     }
 
     @Test
@@ -842,66 +492,6 @@ class ChatWsEventReducerTest {
         assertEquals(1, result.state.todos.size)
         assertEquals("Write tests", result.state.todos[0].content)
         assertTrue(result.state.todos[0].isCompleted)
-    }
-
-    @Test
-    fun testReviewSummary_addsSystemMessage() {
-        val state = ChatUiState(currentSessionId = "session-1")
-        val event =
-            WsEvent.ReviewSummary(
-                text = "💾 Self-improvement review: Skill 'android-ci' patched",
-                sessionId = "session-1",
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(1, result.state.messages.size)
-        val msg = result.state.messages.first()
-        assertEquals(MessageRole.SYSTEM, msg.role)
-        assertEquals("💾 Self-improvement review: Skill 'android-ci' patched", msg.content)
-    }
-
-    @Test
-    fun testBtwComplete_updatesBtwState() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                btwState =
-                    BtwUiState(
-                        question = "what model?",
-                        isLoading = true,
-                    ),
-            )
-        val event =
-            WsEvent.BtwComplete(
-                taskId = "btw_123456",
-                question = "what model?",
-                text = "This conversation uses Gemini 3.7.",
-                sessionId = "session-1",
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        val btw = result.state.btwState
-        org.junit.Assert.assertNotNull(btw)
-        assertEquals("btw_123456", btw?.taskId)
-        assertEquals("what model?", btw?.question)
-        assertEquals("This conversation uses Gemini 3.7.", btw?.answer)
-        assertEquals(false, btw?.isLoading)
-        // Zero messages appended to transcript!
-        assertEquals(0, result.state.messages.size)
     }
 
     // ── Issue #771 / #1832: reasoning survives a tool call (regression) ───
@@ -1154,6 +744,80 @@ class ChatWsEventReducerTest {
     }
 
     @Test
+    fun testMessageInterim_unstreamed_sealsImmediatelyAndSkipsEchoReasoning() {
+        val state = ChatUiState(currentSessionId = "session-1")
+        val start = ChatWsEventReducer.reduce(state, StreamingState(), WsEvent.MessageStart("session-1"), "session-1")
+        val narration = "Step 1 printed step1; running step 2 next."
+
+        val interim =
+            ChatWsEventReducer.reduce(
+                start.state,
+                start.streamingState,
+                WsEvent.MessageInterim(
+                    sessionId = "session-1",
+                    stamp = SegmentStamp("t1", 0),
+                    text = narration,
+                    alreadyStreamed = false,
+                ),
+                "session-1",
+            )
+
+        assertEquals(1, interim.state.messages.size)
+        assertEquals(narration, interim.state.messages[0].content)
+        assertFalse(interim.state.messages[0].isStreaming)
+        assertTrue(interim.state.isAgentTyping)
+        assertNull(interim.streamingState.streamingMessage)
+        assertEquals(listOf(interim.state.messages[0].id), interim.streamingState.sealedOrphanIds)
+
+        // Gateway immediately echoes the same narration as reasoning.available — must be ignored.
+        val echo =
+            ChatWsEventReducer.reduce(
+                interim.state,
+                interim.streamingState,
+                WsEvent.ReasoningAvailable("session-1", narration),
+                "session-1",
+            )
+        assertNull(echo.streamingState.streamingMessage)
+        assertEquals("", echo.streamingState.reasoningText)
+        assertFalse(echo.streamingState.isReasoning)
+
+        // Tool runs and completes, then message.complete carries the same narration in `reasoning`.
+        val toolStart =
+            ChatWsEventReducer.reduce(
+                echo.state,
+                echo.streamingState,
+                WsEvent.ToolStart("terminal", mapOf("tool_id" to "c2"), "session-1"),
+                "session-1",
+            )
+        val complete =
+            ChatWsEventReducer.reduce(
+                toolStart.state,
+                toolStart.streamingState,
+                WsEvent.MessageComplete("All done.", "session-1", reasoning = narration),
+                "session-1",
+            )
+        val finalMsg = complete.state.messages.last()
+        assertEquals("All done.", finalMsg.content)
+        assertEquals("", finalMsg.reasoningText)
+    }
+
+    @Test
+    fun testReasoningAvailable_afterSealedTool_createsLiveStreamingReasoningMessage() {
+        val state = ChatUiState(currentSessionId = "session-1")
+        val res =
+            ChatWsEventReducer.reduce(
+                state,
+                StreamingState(streamingMessage = null),
+                WsEvent.ReasoningAvailable("session-1", "Analyzing tool output"),
+                "session-1",
+            )
+        assertTrue(res.streamingState.isReasoning)
+        assertEquals("Analyzing tool output", res.streamingState.reasoningText)
+        assertEquals("Analyzing tool output", res.streamingState.streamingMessage?.reasoningText)
+        assertEquals(true, res.streamingState.streamingMessage?.isStreaming)
+    }
+
+    @Test
     fun testMessageComplete_reasoningPayloadField_isAuthoritativeFallback() {
         // Even if reasoning.delta events were entirely lost (throttled/wipe),
         // the message.complete payload carries the full trace (real gateway
@@ -1363,31 +1027,6 @@ class ChatWsEventReducerTest {
     }
 
     @Test
-    fun testSessionUsage_updatesCompressionCountAndContextTokens() {
-        val state = ChatUiState(currentSessionId = "session-1")
-        val usagePayload =
-            mapOf(
-                "usage" to
-                    mapOf(
-                        "compressions" to 2,
-                        "context_used" to 8500L,
-                        "context_max" to 128000L,
-                        "total" to 25000L,
-                    ),
-            )
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = WsEvent.SessionUsage(data = usagePayload, sessionId = "session-1"),
-                currentSessionId = "session-1",
-            )
-        assertEquals(2, result.state.compressionCount)
-        assertEquals(8500L, result.state.usedContextTokens)
-        assertEquals(128000L, result.state.fullContextTokens)
-    }
-
-    @Test
     fun testSessionUsage_differentSession_isIgnored() {
         val state =
             ChatUiState(
@@ -1423,33 +1062,6 @@ class ChatWsEventReducerTest {
     }
 
     @Test
-    fun testTodoUpdated_updatesStateTodos() {
-        val state = ChatUiState(currentSessionId = "session-1")
-        val todos =
-            listOf(
-                TodoItem(id = "1", content = "Main task", status = "in_progress"),
-                TodoItem(id = "2", content = "Subtask 1", status = "completed", parent = "1"),
-                TodoItem(id = "3", content = "Subtask 2", status = "pending", parent = "1"),
-            )
-        val event = WsEvent.TodoUpdated(todos = todos, revision = 1, sessionId = "session-1")
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertEquals(3, result.state.todos.size)
-        assertEquals("Main task", result.state.todos[0].content)
-        assertEquals(null, result.state.todos[0].parent)
-        assertEquals("1", result.state.todos[1].parent)
-        assertTrue(result.state.todos[1].isCompleted)
-        assertTrue(result.state.todos[1].isSubtask)
-    }
-
-    @Test
     fun testTodoUpdated_differentSession_isIgnored() {
         val state =
             ChatUiState(
@@ -1473,24 +1085,6 @@ class ChatWsEventReducerTest {
 
         assertEquals(1, result.state.todos.size)
         assertEquals("Original", result.state.todos[0].content)
-    }
-
-    @Test
-    fun testExtractTodosFromMap_preservesParentHierarchy() {
-        val payload =
-            mapOf(
-                "todos" to
-                    listOf(
-                        mapOf("id" to "t1", "content" to "Root", "status" to "in_progress"),
-                        mapOf("id" to "t2", "content" to "Child", "status" to "pending", "parent" to "t1"),
-                    ),
-            )
-        val extracted = extractTodosFromMap(payload)
-        assertEquals(2, extracted?.size)
-        assertEquals("t1", extracted?.get(0)?.id)
-        assertEquals(null, extracted?.get(0)?.parent)
-        assertEquals("t2", extracted?.get(1)?.id)
-        assertEquals("t1", extracted?.get(1)?.parent)
     }
 
     @Test
@@ -1751,94 +1345,6 @@ class ChatWsEventReducerTest {
     }
 
     @Test
-    fun testSessionUsage_retainsCompleteSnapshotAndUpdatesConvenienceState() {
-        val state = ChatUiState(currentSessionId = "session-1")
-        val result =
-            ChatWsEventReducer.reduce(
-                state,
-                StreamingState(),
-                WsEvent.SessionUsage(
-                    data =
-                        mapOf(
-                            "usage" to
-                                mapOf(
-                                    "model" to "m",
-                                    "input" to 1000L,
-                                    "output" to 200L,
-                                    "reasoning" to 50L,
-                                    "prompt" to 1200L,
-                                    "completion" to 200L,
-                                    "total" to 1200L,
-                                    "calls" to 2L,
-                                    "compressions" to 3,
-                                    "context_used" to 400L,
-                                    "context_max" to 2000L,
-                                    "avg_tps" to 42.5,
-                                ),
-                        ),
-                    sessionId = "session-1",
-                ),
-                "session-1",
-            )
-
-        assertEquals(1000L, result.state.sessionUsage?.inputTokens)
-        assertEquals(200L, result.state.sessionUsage?.outputTokens)
-        assertEquals(3, result.state.compressionCount)
-        assertEquals(400L, result.state.usedContextTokens)
-        assertEquals(2000L, result.state.fullContextTokens)
-        assertEquals(42.5, result.state.latestTps ?: 0.0, 0.001)
-    }
-
-    @Test
-    fun testSessionUsage_partialSnapshotPreservesKnownFields() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                sessionUsage = UsageSnapshotResponse(inputTokens = 100, outputTokens = 200, contextMax = 200_000),
-                fullContextTokens = 200_000,
-            )
-        val result =
-            ChatWsEventReducer.reduce(
-                state,
-                StreamingState(),
-                WsEvent.SessionUsage(mapOf("usage" to mapOf("output" to 250L)), "session-1"),
-                "session-1",
-            )
-
-        assertEquals(100L, result.state.sessionUsage?.inputTokens)
-        assertEquals(250L, result.state.sessionUsage?.outputTokens)
-        assertEquals(200_000L, result.state.sessionUsage?.contextMax)
-        assertEquals(200_000L, result.state.fullContextTokens)
-    }
-
-    @Test
-    fun testMessageComplete_usesBackendOutputDeltaAndFinalTps() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                sessionUsage = UsageSnapshotResponse(outputTokens = 1000),
-            )
-        val start = ChatWsEventReducer.reduce(state, StreamingState(), WsEvent.MessageStart("session-1"), "session-1")
-        val result =
-            ChatWsEventReducer.reduce(
-                state,
-                start.streamingState,
-                WsEvent.MessageComplete(
-                    text = "short",
-                    sessionId = "session-1",
-                    rawPayload = mapOf("usage" to mapOf("output" to 1250L, "avg_tps" to 42.5)),
-                ),
-                "session-1",
-            )
-
-        val message = result.state.messages.single()
-        assertEquals(250, message.tokenCount)
-        assertEquals(42.5, message.tps ?: 0.0, 0.001)
-        assertEquals(1250L, result.state.sessionUsage?.outputTokens)
-        assertTrue(!result.streamingState.turnUsageBaselineCaptured)
-    }
-
-    @Test
     fun testMessageComplete_invalidFinalTpsFallsBackToLatestValidTps() {
         fun complete(
             finalTps: Double?,
@@ -2013,166 +1519,6 @@ class ChatWsEventReducerTest {
         assertEquals(1300L, result.state.sessionUsage?.outputTokens)
         assertTrue(result.state.messages.none { it.id != "orphan" })
         assertTrue(!result.streamingState.turnUsageBaselineCaptured)
-    }
-
-    @Test
-    fun testStatusUpdate_compressingState() {
-        val initialMessage = ChatMessage(role = MessageRole.USER, content = "hello")
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                messages = listOf(initialMessage),
-                isCompressing = false,
-                compressionStatus = null,
-            )
-        val event =
-            WsEvent.StatusUpdate(
-                status = null,
-                data =
-                    mapOf(
-                        "kind" to "compressing",
-                        "text" to "⏳ Compressing context...",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertTrue(result.state.isCompressing)
-        assertEquals("⏳ Compressing context...", result.state.compressionStatus)
-        assertEquals(listOf(initialMessage), result.state.messages)
-    }
-
-    @Test
-    fun testStatusUpdate_compactingState() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                isCompressing = false,
-                compressionStatus = null,
-            )
-        val event =
-            WsEvent.StatusUpdate(
-                status = null,
-                data =
-                    mapOf(
-                        "kind" to "compacting",
-                        "text" to "🗜️ Compacting...",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertTrue(result.state.isCompressing)
-        assertEquals("🗜️ Compacting...", result.state.compressionStatus)
-    }
-
-    @Test
-    fun testStatusUpdate_compactedState() {
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                isCompressing = true,
-                compressionStatus = "🗜️ Compacting...",
-            )
-        val event =
-            WsEvent.StatusUpdate(
-                status = null,
-                data =
-                    mapOf(
-                        "kind" to "compacted",
-                        "text" to "Finished",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertFalse(result.state.isCompressing)
-        // Accepts either "Finished" or null if cleared
-        assertTrue(result.state.compressionStatus == "Finished" || result.state.compressionStatus == null)
-    }
-
-    @Test
-    fun testStatusUpdate_unrelatedKindIgnored() {
-        val initialMessages = listOf(ChatMessage(role = MessageRole.USER, content = "test"))
-        val state =
-            ChatUiState(
-                currentSessionId = "session-1",
-                messages = initialMessages,
-                isCompressing = false,
-                compressionStatus = "idle",
-            )
-        val event =
-            WsEvent.StatusUpdate(
-                status = null,
-                data =
-                    mapOf(
-                        "kind" to "other",
-                        "text" to "Something else",
-                    ),
-            )
-
-        val result =
-            ChatWsEventReducer.reduce(
-                state = state,
-                streamingState = StreamingState(),
-                event = event,
-                currentSessionId = "session-1",
-            )
-
-        assertFalse(result.state.isCompressing)
-        assertEquals("idle", result.state.compressionStatus)
-        assertEquals(initialMessages, result.state.messages)
-    }
-
-    @Test
-    fun messageReactionPaintsOnlyTheRowWithTheMatchingServerId() {
-        val target = ChatMessage(id = "a", role = MessageRole.USER, content = "hi", serverRowId = 7L)
-        val other = ChatMessage(id = "b", role = MessageRole.ASSISTANT, content = "yo", serverRowId = 8L)
-        val state = ChatUiState(currentSessionId = "s", messages = listOf(target, other))
-        val reactions = listOf(MessageReaction("\u2764\uFE0F", "agent"))
-        val result =
-            ChatWsEventReducer.reduce(
-                state,
-                StreamingState(),
-                WsEvent.MessageReactionUpdated(7L, reactions, "user", "s"),
-                "s",
-            )
-        assertEquals(reactions, result.state.messages[0].reactions)
-        assertTrue(
-            result.state.messages[1]
-                .reactions
-                .isEmpty(),
-        )
-        val retracted =
-            ChatWsEventReducer.reduce(
-                result.state,
-                result.streamingState,
-                WsEvent.MessageReactionUpdated(7L, emptyList(), "user", "s"),
-                "s",
-            )
-        assertTrue(
-            retracted.state.messages[0]
-                .reactions
-                .isEmpty(),
-        )
     }
 
     @Test

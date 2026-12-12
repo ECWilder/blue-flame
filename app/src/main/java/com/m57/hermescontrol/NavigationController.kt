@@ -16,6 +16,7 @@ data class PendingChatNavigation(
     val scrollToBottom: Boolean,
     val requestId: Long,
     val scope: DataScope? = null,
+    val readOnly: Boolean = false,
 )
 
 internal data class PendingCronNavigation(
@@ -32,7 +33,11 @@ data class PendingNewChatNavigation(
     // Project to start the chat in; null keeps the default workspace.
     val project: ProjectInfo? = null,
     val fromTile: Boolean = false,
-)
+    val scope: DataScope? = null,
+    internal val canStart: () -> Boolean = { true },
+) {
+    val protectsDraft: Boolean get() = fromTile || scope != null
+}
 
 /**
  * Central navigation controller with deduplication guard.
@@ -54,6 +59,10 @@ object NavigationController {
     var pendingKanbanNavigation: PendingKanbanNavigation? by mutableStateOf(null)
         private set
     internal var pendingCronNotification: PendingCronNavigation? by mutableStateOf(null)
+        private set
+    internal var pendingPetCreateNotification: Boolean by mutableStateOf(false)
+        private set
+    internal var pendingPetCreatePrompt: String? by mutableStateOf(null)
         private set
     internal var pendingDetachedReply: DetachedReplyTarget? by mutableStateOf(null)
         private set
@@ -120,11 +129,14 @@ object NavigationController {
         stack.add(key)
     }
 
-    fun openChatSession(sessionId: String) {
-        // Opened from a list (History cards, search results, Bots): arm the
+    fun openChatSession(
+        sessionId: String,
+        readOnly: Boolean = false,
+    ) {
+        // Opened from a list (History cards, search results, Bots, Cron Inbox): arm the
         // return so back from the chat lands back on that list instead of
         // exiting the app (Telegram chat-list parity).
-        queueChatNavigation(sessionId, scrollToBottom = false, returnToList = true)
+        queueChatNavigation(sessionId, scrollToBottom = false, returnToList = true, readOnly = readOnly)
     }
 
     /** Queue a Kanban task deep link; MainNavigation applies it once a dashboard credential exists. */
@@ -152,6 +164,25 @@ object NavigationController {
 
     fun consumeCronNotification() {
         pendingCronNotification = null
+    }
+
+    fun openPetCreateFromNotification() {
+        pendingPetCreateNotification = true
+    }
+
+    fun consumePetCreateNotification() {
+        pendingPetCreateNotification = false
+    }
+
+    fun navigateToPetCreate(initialPrompt: String = "") {
+        pendingPetCreatePrompt = initialPrompt.trim().takeIf { it.isNotEmpty() }
+        navigateTo(PetCreateScreen)
+    }
+
+    fun consumePetCreatePrompt(): String? {
+        val prompt = pendingPetCreatePrompt
+        pendingPetCreatePrompt = null
+        return prompt
     }
 
     internal fun queueDetachedReplyNotification(target: DetachedReplyTarget) {
@@ -185,6 +216,16 @@ object NavigationController {
         navigateTo(ChatScreen)
     }
 
+    internal fun openScopedNewChat(
+        scope: DataScope,
+        canStart: () -> Boolean,
+    ) {
+        pendingChatNavigation = null
+        pendingNewChatNavigation =
+            PendingNewChatNavigation(++nextNewChatNavigationRequestId, scope = scope, canStart = canStart)
+        navigateTo(ChatScreen)
+    }
+
     /** #1603: park the action through authentication; never navigate around the login gate. */
     fun queueNewChatFromTile() {
         if (pendingNewChatNavigation?.fromTile == true) return
@@ -197,6 +238,7 @@ object NavigationController {
         scrollToBottom: Boolean,
         returnToList: Boolean,
         scope: DataScope? = null,
+        readOnly: Boolean = false,
     ) {
         if (sessionId.isBlank()) return
         pendingNewChatNavigation = null
@@ -215,6 +257,7 @@ object NavigationController {
                 scrollToBottom = scrollToBottom,
                 requestId = ++nextChatNavigationRequestId,
                 scope = scope,
+                readOnly = readOnly,
             )
         navigateTo(ChatScreen)
         // Set after navigateTo so the reset itself does not disarm the return.

@@ -1,6 +1,7 @@
 package com.m57.hermescontrol.data.ws
 
 import com.m57.hermescontrol.data.local.DataScope
+import com.m57.hermescontrol.data.ws.contract.AuthorityWireExtras
 import com.m57.hermescontrol.data.ws.contract.DESKTOP_SESSION_SOURCE
 import com.m57.hermescontrol.data.ws.contract.GUI_CREATE_SOURCE
 import com.m57.hermescontrol.data.ws.contract.RpcMethod
@@ -60,6 +61,7 @@ internal class RpcChannel(
         val deferred: CompletableDeferred<Any?>,
         var timeoutJob: Job? = null,
         val suppressErrorEvent: Boolean = false,
+        val suppressResultEvent: Boolean = false,
     )
 
     private val requestId = AtomicInteger(0)
@@ -145,13 +147,22 @@ internal class RpcChannel(
         if (!isCapabilityResponse) return false
 
         if (event is WsEvent.RpcResult) {
-            val result = event.result as? Map<*, *>
-            declinesNotShown = result?.get("declines_not_shown") == true
-            canonicalClarifyBatch = result?.get("canonical_clarify_batch") == true
-            _clientActivity.value = result?.get("client_activity") == true
+            applyCapabilitiesResult(event.result as? Map<*, *>)
         }
         removeQueuedMessage(id)
         return true
+    }
+
+    /** Apply capability flags from either `client.capabilities` or `client.hello.capabilities_result`. */
+    fun applyCapabilitiesResult(result: Map<*, *>?) {
+        declinesNotShown = result?.get("declines_not_shown") == true
+        canonicalClarifyBatch = result?.get("canonical_clarify_batch") == true
+        _clientActivity.value = result?.get("client_activity") == true
+    }
+
+    /** Apply capability flags from a JSON object (e.g. `SessionResumedResult.capabilitiesResult`). */
+    fun applyCapabilitiesResult(result: JsonObject?) {
+        applyCapabilitiesResult(result?.toAny() as? Map<*, *>)
     }
 
     fun createRequest(
@@ -175,7 +186,9 @@ internal class RpcChannel(
         ) {
             val owner = detachedAdmissionOwner()
             val sessionId = request.params["session_id"].eventStringOrNull()
-            if (owner != null && !sessionId.isNullOrBlank()) detachedAdmissions?.sent(id, owner, sessionId)
+            if (owner != null && !sessionId.isNullOrBlank()) {
+                detachedAdmissions?.sent(id, owner, resolveStoredSessionId(sessionId) ?: sessionId)
+            }
         }
         if (wire == WsMethods.SESSION_MUTATE && method != wire) mutations.track(id, JsonObject(request.params))
         if (method != WsMethods.SESSION_CREATE || request.source() != DESKTOP_SESSION_SOURCE) return request
@@ -226,6 +239,10 @@ internal class RpcChannel(
 
     fun encodeRequest(request: JsonRpcRequest): String = json.encodeToString(request)
 
+    fun forgetDetachedAdmission(id: String) {
+        detachedAdmissions?.forgetRequest(id)
+    }
+
     /**
      * Send a JSON-RPC request that expects a result and returns a [CompletableDeferred] for it.
      */
@@ -235,12 +252,48 @@ internal class RpcChannel(
         timeoutMs: Long = HermesWsClient.REQUEST_TIMEOUT_MS,
         suppressErrorEvent: Boolean = false,
     ): CompletableDeferred<Any?> =
+        requestWithSender(
+            method = method,
+            params = params,
+            timeoutMs = timeoutMs,
+            suppressErrorEvent = suppressErrorEvent,
+            suppressResultEvent = false,
+            sender = sendRequest,
+        )
+
+    /**
+     * Send a JSON-RPC request through a caller-supplied [sender] under [outboundLock].
+     */
+    fun requestOnSocket(
+        method: String,
+        params: Map<String, Any> = emptyMap(),
+        timeoutMs: Long = HermesWsClient.REQUEST_TIMEOUT_MS,
+        suppressErrorEvent: Boolean = false,
+        suppressResultEvent: Boolean = false,
+        sender: (method: String, params: Map<String, Any>, onSent: (String) -> Unit) -> String,
+    ): CompletableDeferred<Any?> =
+        requestWithSender(method, params, timeoutMs, suppressErrorEvent, suppressResultEvent, sender)
+
+    private fun requestWithSender(
+        method: String,
+        params: Map<String, Any>,
+        timeoutMs: Long,
+        suppressErrorEvent: Boolean,
+        suppressResultEvent: Boolean = false,
+        sender: (method: String, params: Map<String, Any>, onSent: (String) -> Unit) -> String,
+    ): CompletableDeferred<Any?> =
         synchronized(outboundLock) {
             // #1564: arm the timeout within the same registration/teardown transaction.
             val deferred = CompletableDeferred<Any?>()
             val id =
-                sendRequest(method, params) { reqId ->
-                    pendingCalls[reqId] = PendingCall(method, deferred, suppressErrorEvent = suppressErrorEvent)
+                sender(method, params) { reqId ->
+                    pendingCalls[reqId] =
+                        PendingCall(
+                            method,
+                            deferred,
+                            suppressErrorEvent = suppressErrorEvent,
+                            suppressResultEvent = suppressResultEvent,
+                        )
                 }
             deferred.invokeOnCompletion { cause ->
                 if (cause is CancellationException) {
@@ -304,7 +357,7 @@ internal class RpcChannel(
         require(encoded is JsonObject) {
             "RPC params for ${method.name} must serialize to a JsonObject, got ${encoded::class.simpleName}"
         }
-        return toAuthorityWire(method.name, encoded)
+        return toAuthorityWire(method.name, encoded, (params as? AuthorityWireExtras)?.extras().orEmpty())
     }
 
     /**
@@ -320,17 +373,49 @@ internal class RpcChannel(
     private fun toAuthorityWire(
         method: String,
         params: JsonObject,
+        extras: Map<String, JsonElement> = emptyMap(),
     ): JsonObject {
-        if (!sessionAuthority) return params
-        return when (method) {
-            WsMethods.PROMPT_SUBMIT -> {
-                if ("submission_id" in params || "input_id" in params) {
-                    params
+        if (method == WsMethods.PROMPT_SUBMIT) {
+            // Legacy prompts consume queued images instead; the authority rejects an empty list.
+            val withoutUnusedAttachments =
+                if ("attachments" in params &&
+                    (!sessionAuthority || (params["attachments"] as? JsonArray).isNullOrEmpty())
+                ) {
+                    JsonObject(params - "attachments")
                 } else {
-                    JsonObject(params + ("submission_id" to JsonPrimitive(UUID.randomUUID().toString())))
+                    params
+                }
+            if (!sessionAuthority) {
+                return if ("submission_id" in withoutUnusedAttachments) {
+                    JsonObject(withoutUnusedAttachments - "submission_id")
+                } else {
+                    withoutUnusedAttachments
                 }
             }
+            val existingSubmissionId =
+                (withoutUnusedAttachments["submission_id"] as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.takeIf { it.isNotBlank() }
+            return if (existingSubmissionId != null || "input_id" in withoutUnusedAttachments) {
+                withoutUnusedAttachments
+            } else {
+                JsonObject(
+                    withoutUnusedAttachments + ("submission_id" to JsonPrimitive(UUID.randomUUID().toString())),
+                )
+            }
+        }
+        if (!sessionAuthority) return params
+        val wire = authorityWire(method, params)
+        // Authority-only keys (e.g. a Stop's `hold_queue`) ride on top of the rewritten params.
+        return if (extras.isEmpty()) wire else JsonObject(wire + extras)
+    }
 
+    private fun authorityWire(
+        method: String,
+        params: JsonObject,
+    ): JsonObject {
+        return when (method) {
             WsMethods.SESSION_TITLE,
             WsMethods.SESSION_ARCHIVE,
             WsMethods.SESSION_DELETE,
@@ -519,6 +604,7 @@ internal class RpcChannel(
         replayTracker: ReplayTracker,
         emitEvent: (WsEvent) -> Unit,
     ) {
+        var suppressResultEvent = false
         val event =
             try {
                 val decoded = json.decodeFromString<JsonRpcResponse>(text)
@@ -558,6 +644,7 @@ internal class RpcChannel(
                     }
                 }
                 if (rpcId != null && rpc.error == null && rpc.result != null) {
+                    suppressResultEvent = pendingCalls[rpcId]?.suppressResultEvent == true
                     onResult(rpcId)
                     removeQueuedMessage(rpcId)
                     resolvePending(rpcId, rpc.result, null)
@@ -615,7 +702,9 @@ internal class RpcChannel(
                 desktopCreates.remove(event.id)
                 onResult(event.id)
                 removeQueuedMessage(event.id)
+                val suppress = suppressResultEvent || pendingCalls[event.id]?.suppressResultEvent == true
                 resolvePending(event.id, event.result, null)
+                if (suppress) return
             }
 
             is WsEvent.RpcError -> {

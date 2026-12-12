@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.data.remote
 
+import com.m57.hermescontrol.data.local.DataScope
 import com.m57.hermescontrol.data.model.AchievementsResponse
 import com.m57.hermescontrol.data.model.ActionResponse
 import com.m57.hermescontrol.data.model.ActionStatusResponse
@@ -7,12 +8,15 @@ import com.m57.hermescontrol.data.model.ActiveProfileResponse
 import com.m57.hermescontrol.data.model.AddMcpServerRequest
 import com.m57.hermescontrol.data.model.AgentPluginInstallBody
 import com.m57.hermescontrol.data.model.AnalyticsResponse
+import com.m57.hermescontrol.data.model.AnalyticsTotals
 import com.m57.hermescontrol.data.model.AudioTranscriptionRequest
 import com.m57.hermescontrol.data.model.AudioTranscriptionResponse
 import com.m57.hermescontrol.data.model.AuxiliaryModelsResponse
 import com.m57.hermescontrol.data.model.BackupTriggerRequest
 import com.m57.hermescontrol.data.model.BulkDeleteRequest
 import com.m57.hermescontrol.data.model.BulkDeleteResponse
+import com.m57.hermescontrol.data.model.CancelHermesUpdateRequest
+import com.m57.hermescontrol.data.model.CancelUpdateResponse
 import com.m57.hermescontrol.data.model.ChatImageUploadResponse
 import com.m57.hermescontrol.data.model.CheckpointsResponse
 import com.m57.hermescontrol.data.model.ConfigSchemaResponse
@@ -156,6 +160,8 @@ import com.m57.hermescontrol.data.model.ToolsetProviderSelectResponse
 import com.m57.hermescontrol.data.model.ToolsetToggleRequest
 import com.m57.hermescontrol.data.model.TtsSpeakRequest
 import com.m57.hermescontrol.data.model.TtsSpeakResponse
+import com.m57.hermescontrol.data.model.UpdateActiveWorkResponse
+import com.m57.hermescontrol.data.model.UpdateChannelRequest
 import com.m57.hermescontrol.data.model.UpdateCheckResponse
 import com.m57.hermescontrol.data.model.UpdateCronJobRequest
 import com.m57.hermescontrol.data.model.UpdateProfileDescriptionRequest
@@ -182,6 +188,7 @@ import retrofit2.http.Part
 import retrofit2.http.Path
 import retrofit2.http.Query
 import retrofit2.http.Streaming
+import retrofit2.http.Tag
 
 interface HermesApiService : KanbanApiService {
     @GET("api/skills/content")
@@ -199,6 +206,11 @@ interface HermesApiService : KanbanApiService {
 
     @GET("api/health")
     suspend fun getHealth(): Response<HealthStatus>
+
+    @GET("api/sessions/activity")
+    suspend fun getSessionActivity(
+        @Query("profile") profile: String,
+    ): Response<JsonElement>
 
     @GET("api/sessions")
     suspend fun getSessions(
@@ -353,12 +365,20 @@ interface HermesApiService : KanbanApiService {
     suspend fun getAnalytics(
         @Query("days") days: Int,
         @Query("profile") profile: String? = null,
+        @Tag scope: DataScope? = null,
     ): Response<AnalyticsResponse>
+
+    @GET("api/analytics/usage/lifetime")
+    suspend fun getLifetimeAnalytics(
+        @Query("profile") profile: String? = null,
+        @Tag scope: DataScope? = null,
+    ): Response<AnalyticsTotals>
 
     @GET("api/analytics/models")
     suspend fun getModelsAnalytics(
         @Query("days") days: Int,
         @Query("profile") profile: String? = null,
+        @Tag scope: DataScope? = null,
     ): Response<ModelsAnalyticsResponse>
 
     @GET("api/skills")
@@ -938,8 +958,21 @@ interface HermesApiService : KanbanApiService {
         @Query("force") force: Boolean = false,
     ): Response<UpdateCheckResponse>
 
+    @POST("api/hermes/update/channel")
+    suspend fun setHermesUpdateChannel(
+        @Body body: UpdateChannelRequest,
+    ): Response<UpdateCheckResponse>
+
     @POST("api/hermes/update")
     suspend fun updateHermes(): Response<ActionResponse>
+
+    @GET("api/hermes/update/active-work")
+    suspend fun getUpdateActiveWork(): Response<UpdateActiveWorkResponse>
+
+    @POST("api/hermes/update/cancel")
+    suspend fun cancelHermesUpdate(
+        @Body body: CancelHermesUpdateRequest = CancelHermesUpdateRequest(),
+    ): Response<CancelUpdateResponse>
 
     // ── Admin: Hermes update receipt (issue #958) ──
     // Returns the durable record of the last `hermes update` run. 404 when no
@@ -1027,6 +1060,22 @@ interface HermesApiService : KanbanApiService {
         @Body body: Map<String, String> = emptyMap(),
     ): Response<ActionResponse>
 
+    // ── Official Hermes Mobile connector (push notifications) ─────────
+    @GET("api/plugins/hermes-mobile-app-connector/setup")
+    suspend fun getMobileConnectorSetup(): Response<com.m57.hermescontrol.notification.push.ConnectorSetupResponse>
+
+    @GET("api/plugins/hermes-mobile-app-connector/pair")
+    suspend fun getMobileConnectorPairStatus():
+        Response<com.m57.hermescontrol.notification.push.ConnectorPairStatusResponse>
+
+    @POST("api/plugins/hermes-mobile-app-connector/pair")
+    suspend fun pairMobileConnector(
+        @Body body: com.m57.hermescontrol.notification.push.ConnectorPairRequest,
+    ): Response<com.m57.hermescontrol.notification.push.ConnectorPairResponse>
+
+    @DELETE("api/plugins/hermes-mobile-app-connector/pair")
+    suspend fun unpairMobileConnector(): Response<com.m57.hermescontrol.notification.push.ConnectorPairStatusResponse>
+
     // ── Admin: Backup download ────────────────────────────────────────
     // @Streaming: backups are 300+ MB — Retrofit's default buffering of
     // ResponseBody OOMs the app (observed crash with a 327MB archive).
@@ -1080,6 +1129,7 @@ interface HermesApiService : KanbanApiService {
     suspend fun getActionStatus(
         @Path("name") name: String,
         @Query("lines") lines: Int = 200,
+        @Query("action_id") actionId: String? = null,
     ): Response<ActionStatusResponse>
 
     // ── Managed Files ──────────────────────────────────────────────────

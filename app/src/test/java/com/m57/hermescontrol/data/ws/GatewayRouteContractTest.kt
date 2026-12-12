@@ -320,10 +320,18 @@ class GatewayRouteContractTest {
                     "the required-only sample has no request id; ChatViewModel always supplies one",
                 "groups.retry|authority" to
                     "member_id and execution_generation come from the task, which always carries both",
+                "client.hello|legacy" to
+                    "canonical-only method; sent only when gateway.ready advertises resumed_handshake, with same-socket -32601 fallback",
                 "prompt.cancel|legacy" to "canonical-only method; the app never calls it",
                 "prompt.receipt|legacy" to "canonical-only method; the app never calls it",
+                "prompt.resume_queue|legacy" to
+                    "canonical-only method; resumeQueue returns unless sessionAuthority",
                 "session.account_usage|legacy" to "canonical-only method; a legacy gateway answers method-not-found",
                 "session.export|legacy" to "canonical-only method; a legacy gateway answers method-not-found",
+                "inbox.list|legacy" to "canonical-only method; a legacy gateway answers method-not-found",
+                "inbox.read|legacy" to "canonical-only method; a legacy gateway answers method-not-found",
+                "prompt.resume_queue|legacy" to
+                    "canonical-only method; only sent after a session-authority queue_held interrupt",
             )
     }
 }

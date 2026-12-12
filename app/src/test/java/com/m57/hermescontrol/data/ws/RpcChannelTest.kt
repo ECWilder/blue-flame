@@ -793,9 +793,20 @@ class RpcChannelTest {
             val second = encode(bare)["submission_id"]?.jsonPrimitive?.content
             assertTrue(!first.isNullOrEmpty() && !second.isNullOrEmpty())
             assertTrue("each send gets its own id", first != second)
+            val explicit = PromptSubmitParams(sessionId = "s1", text = "hi", submissionId = "caller-send-42")
+            assertEquals("caller-send-42", encode(explicit)["submission_id"]?.jsonPrimitive?.content)
             // Other methods never gain the key.
             val other = gateway.channel.encodeParams(sampleMethod, SampleRequestParams("m"))
             assertFalse(other.containsKey("submission_id"))
+        }
+
+    @Test
+    fun legacyPromptSubmitStripsExplicitSubmissionId() =
+        runTest {
+            val gateway = FakeGateway(this, testJson)
+            val explicit = PromptSubmitParams(sessionId = "s1", text = "hi", submissionId = "caller-send-42")
+            val encoded = gateway.channel.encodeParams(RpcMethods.PROMPT_SUBMIT, explicit)
+            assertFalse(encoded.containsKey("submission_id"))
         }
 
     @Test
@@ -845,6 +856,29 @@ class RpcChannelTest {
             // A reconnect forgets every generation.
             frame("""{"method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}""")
             assertEquals(setOf("session_id"), interrupt().keys)
+        }
+
+    @Test
+    fun stopHoldRidesOnlyOnTheAuthorityRoute() =
+        runTest {
+            val gateway = FakeGateway(this, testJson)
+            val tracker = ReplayTracker(this, { SessionEventsSinceResult() }, {})
+
+            fun encode(hold: Boolean) =
+                gateway.channel.encodeParams(
+                    RpcMethods.SESSION_INTERRUPT,
+                    SessionInterruptParams("s1", holdQueue = hold),
+                )
+
+            // Legacy route: the authority-only key is dropped.
+            assertEquals(setOf("session_id"), encode(hold = true).keys)
+
+            gateway.channel.handleIncomingFrame(
+                """{"method":"event","params":{"type":"gateway.ready","payload":{"session_authority":true}}}""",
+                tracker,
+            ) {}
+            assertEquals(JsonPrimitive(true), encode(hold = true)["hold_queue"])
+            assertFalse(encode(hold = false).containsKey("hold_queue"))
         }
 
     @Test

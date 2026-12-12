@@ -317,8 +317,9 @@ class CertificateTlsTest {
                 mockk<ServerStore>().also {
                     every { it.getLatestState() } returns ServerStoreState(wsAuthParam = "ticket")
                 }
-            every { AuthManager.setToken(any()) } returns Unit
+            every { AuthManager.setRefreshedSocketToken(any()) } returns Unit
             every { AuthManager.isAutoReconnect() } returns false
+            every { AuthManager.currentDataScope() } returns null
             mockkObject(DashboardSessionTokenRefresher)
             coEvery { DashboardSessionTokenRefresher.refreshAsync() } returns null
             mockkObject(OkHttpProvider)

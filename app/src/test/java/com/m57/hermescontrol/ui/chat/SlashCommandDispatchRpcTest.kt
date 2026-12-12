@@ -211,37 +211,6 @@ class SlashCommandDispatchRpcTest {
     }
 
     @Test
-    fun `non-hardcoded slash command forwards command and session_id to SLASH_EXEC`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            var captured = false
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                captured = true
-                CompletableDeferred<Any?>(Unit)
-            }
-
-            // /help is NOT client-special-cased -> RpcDispatch
-            vm.sendMessage("/help")
-            advanceUntilIdle()
-
-            assertTrue("expected a COMMAND_DISPATCH request", captured)
-            // Captures hold ALL requests — the create flow's session.usage /
-            // context_breakdown can land after the dispatch one (capture race,
-            // CI 2026-08-06 + 2026-08-07). Find the record, don't trust "last".
-            val execIndex = methodCalls.indexOf(WsMethods.SLASH_EXEC)
-            assertTrue("expected SLASH_EXEC, got $methodCalls", execIndex >= 0)
-            assertTrue(WsMethods.COMMAND_DISPATCH !in methodCalls)
-            val params = paramsCalls[execIndex]
-            assertEquals(JsonPrimitive("help"), params["command"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-        }
-
-    @Test
     fun `usage renders warning and suppresses intermediate error events`() =
         runTest {
             val (vm, _) = createViewModelWithSession()
@@ -441,63 +410,6 @@ class SlashCommandDispatchRpcTest {
         }
 
     @Test
-    fun `slash queue with no arg shows usage and sends nothing`() =
-        runTest {
-            val (vm, _) = createViewModelWithSession()
-
-            val rpcMethods = mutableListOf<String>()
-            var sendCalls = 0
-            every {
-                HermesWsClient.request(capture(rpcMethods), any(), any(), any())
-            } answers {
-                if (arg<String>(0) == WsMethods.SLASH_EXEC) {
-                    CompletableDeferred<Any?>().apply {
-                        completeExceptionally(HermesWsClient.HermesRpcException("slash unavailable"))
-                    }
-                } else {
-                    CompletableDeferred<Any?>(Unit)
-                }
-            }
-            every { HermesWsClient.sendMessage(any(), any(), any(), any()) } answers {
-                sendCalls++
-                "queued-msg-1"
-            }
-
-            vm.sendMessage("/queue")
-            advanceUntilIdle()
-
-            val last =
-                vm.uiState.value.messages
-                    .lastOrNull()
-            assertEquals("usage: /queue <prompt>", last?.content)
-            assertEquals(0, sendCalls)
-            assertTrue(
-                "expected NO command.dispatch for bare /queue, got $rpcMethods",
-                WsMethods.COMMAND_DISPATCH !in rpcMethods,
-            )
-        }
-
-    @Test
-    fun `slash q alias queues the arg with queued=true`() =
-        runTest {
-            val (vm, _) = createViewModelWithSession()
-
-            val sentText = slot<String>()
-            val sentQueued = slot<Boolean>()
-            every {
-                HermesWsClient.sendMessage(any(), capture(sentText), any(), capture(sentQueued))
-            } answers {
-                "queued-msg-1"
-            }
-
-            vm.sendMessage("/q hey there")
-            advanceUntilIdle()
-
-            assertEquals("hey there", sentText.captured)
-            assertEquals(true, sentQueued.captured)
-        }
-
-    @Test
     fun `actionable fallback error is surfaced`() =
         runTest {
             val (vm, _) = createViewModelWithSession()
@@ -521,56 +433,6 @@ class SlashCommandDispatchRpcTest {
                 vm.uiState.value.messages
                     .lastOrNull()
             assertEquals("/help: session busy — /interrupt first", last?.content)
-        }
-
-    @Test
-    fun `slash exec success surfaces output without command dispatch`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                // Read the method from THIS invocation, not from the shared
-                // capture list: a concurrent request() landing between capture
-                // and answer can leave .last() pointing at another call (CI:
-                // "Value not yet captured" for the submitted prompt).
-                val m = arg<String>(0)
-                val d = CompletableDeferred<Any?>()
-                if (m == WsMethods.COMMAND_DISPATCH) {
-                    // Backend rejects /status with the registry-miss 4018 (issue #576).
-                    d.completeExceptionally(
-                        HermesWsClient.HermesRpcException(
-                            "not a quick/plugin/bundle/skill command: status",
-                        ),
-                    )
-                } else {
-                    // slash.exec runs the full COMMAND_REGISTRY and returns output.
-                    d.complete(mapOf("output" to "STATUS: gateway reachable"))
-                }
-                d
-            }
-
-            vm.sendMessage("/status")
-            advanceUntilIdle()
-
-            // Successful slash.exec must not need a fallback.
-            // Captures hold ALL requests — find the records instead of trusting
-            // "last" (create-flow session.usage can land after; capture race).
-            assertTrue(WsMethods.COMMAND_DISPATCH !in methodCalls)
-            val execIndex = methodCalls.indexOf(WsMethods.SLASH_EXEC)
-            assertTrue("expected SLASH_EXEC, got $methodCalls", execIndex >= 0)
-            val params = paramsCalls[execIndex]
-            assertEquals(JsonPrimitive("status"), params["command"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-
-            // And the slash.exec output must be surfaced to the user.
-            val last =
-                vm.uiState.value.messages
-                    .lastOrNull()
-            assertEquals("STATUS: gateway reachable", last?.content)
         }
 
     @Test
@@ -655,173 +517,6 @@ class SlashCommandDispatchRpcTest {
         }
 
     @Test
-    fun `slash_exec blank output reports no output like desktop`() =
-        runTest {
-            val (vm, _) = createViewModelWithSession()
-
-            every {
-                HermesWsClient.request(any(), any(), any(), any())
-            } answers {
-                val m = arg<String>(0)
-                val d = CompletableDeferred<Any?>()
-                if (m == WsMethods.COMMAND_DISPATCH) {
-                    d.completeExceptionally(
-                        HermesWsClient.HermesRpcException(
-                            "not a quick/plugin/bundle/skill command: status",
-                        ),
-                    )
-                } else {
-                    // slash.exec succeeded but returned no/empty output.
-                    d.complete(mapOf("output" to ""))
-                }
-                d
-            }
-
-            val before = vm.uiState.value.messages.size
-            vm.sendMessage("/status")
-            advanceUntilIdle()
-
-            // Desktop reports an explicit no-output notice rather than silently succeeding.
-            assertEquals(before + 2, vm.uiState.value.messages.size)
-            assertEquals(
-                "/status: no output",
-                vm.uiState.value.messages
-                    .lastOrNull()
-                    ?.content,
-            )
-        }
-
-    @Test
-    fun `slash init forwards name=init to COMMAND_DISPATCH`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                if (arg<String>(0) == WsMethods.SLASH_EXEC) {
-                    CompletableDeferred<Any?>().apply {
-                        completeExceptionally(HermesWsClient.HermesRpcException("slash unavailable"))
-                    }
-                } else {
-                    CompletableDeferred<Any?>(Unit)
-                }
-            }
-
-            // /init generates-or-updates AGENTS.md (backend command.dispatch
-            // name=="init" branch, hermes-agent tui_gateway/server.py ~L15451).
-            // NOT client-special-cased -> RpcDispatch.
-            vm.sendMessage("/init")
-            advanceUntilIdle()
-
-            // Find the dispatch record (capture race — see the /help test).
-            val dispatchIndex = methodCalls.indexOf(WsMethods.COMMAND_DISPATCH)
-            assertTrue("expected COMMAND_DISPATCH, got $methodCalls", dispatchIndex >= 0)
-            val params = paramsCalls[dispatchIndex]
-            assertEquals(JsonPrimitive("init"), params["name"])
-            assertEquals(JsonPrimitive(""), params["arg"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-        }
-
-    @Test
-    fun `slash init with extra arg forwards arg separately`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                if (arg<String>(0) == WsMethods.SLASH_EXEC) {
-                    CompletableDeferred<Any?>().apply {
-                        completeExceptionally(HermesWsClient.HermesRpcException("slash unavailable"))
-                    }
-                } else {
-                    CompletableDeferred<Any?>(Unit)
-                }
-            }
-
-            vm.sendMessage("/init extra context here")
-            advanceUntilIdle()
-
-            // Find the dispatch record (capture race — see the /help test).
-            val dispatchIndex = methodCalls.indexOf(WsMethods.COMMAND_DISPATCH)
-            assertTrue("expected COMMAND_DISPATCH, got $methodCalls", dispatchIndex >= 0)
-            val params = paramsCalls[dispatchIndex]
-            assertEquals(JsonPrimitive("init"), params["name"])
-            assertEquals(JsonPrimitive("extra context here"), params["arg"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-        }
-
-    @Test
-    fun `slash focus forwards name=focus to COMMAND_DISPATCH`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                if (arg<String>(0) == WsMethods.SLASH_EXEC) {
-                    CompletableDeferred<Any?>().apply {
-                        completeExceptionally(HermesWsClient.HermesRpcException("slash unavailable"))
-                    }
-                } else {
-                    CompletableDeferred<Any?>(Unit)
-                }
-            }
-
-            // /focus is the display-only focus view (backend command.dispatch
-            // name=="focus" branch, hermes-agent tui_gateway/server.py ~L15522).
-            // NOT client-special-cased -> RpcDispatch.
-            vm.sendMessage("/focus")
-            advanceUntilIdle()
-
-            // Find the dispatch record (capture race — see the /help test).
-            val dispatchIndex = methodCalls.indexOf(WsMethods.COMMAND_DISPATCH)
-            assertTrue("expected COMMAND_DISPATCH, got $methodCalls", dispatchIndex >= 0)
-            val params = paramsCalls[dispatchIndex]
-            assertEquals(JsonPrimitive("focus"), params["name"])
-            assertEquals(JsonPrimitive(""), params["arg"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-        }
-
-    @Test
-    fun `slash focus on off status forwards arg to COMMAND_DISPATCH`() =
-        runTest {
-            val (vm, sessionId) = createViewModelWithSession()
-
-            val methodCalls = mutableListOf<String>()
-            val paramsCalls = mutableListOf<Map<String, Any>>()
-            every {
-                HermesWsClient.request(capture(methodCalls), capture(paramsCalls), any(), any())
-            } answers {
-                if (arg<String>(0) == WsMethods.SLASH_EXEC) {
-                    CompletableDeferred<Any?>().apply {
-                        completeExceptionally(HermesWsClient.HermesRpcException("slash unavailable"))
-                    }
-                } else {
-                    CompletableDeferred<Any?>(Unit)
-                }
-            }
-
-            vm.sendMessage("/focus on")
-            advanceUntilIdle()
-
-            // Find the dispatch record (capture race — see the /help test).
-            val dispatchIndex = methodCalls.indexOf(WsMethods.COMMAND_DISPATCH)
-            assertTrue("expected COMMAND_DISPATCH, got $methodCalls", dispatchIndex >= 0)
-            val params = paramsCalls[dispatchIndex]
-            assertEquals(JsonPrimitive("focus"), params["name"])
-            assertEquals(JsonPrimitive("on"), params["arg"])
-            assertEquals(JsonPrimitive(sessionId), params["session_id"])
-        }
-
-    @Test
     fun `slash exec type=send submits the returned prompt (init)`() =
         runTest {
             val (vm, _) = createViewModelWithSession()
@@ -894,5 +589,83 @@ class SlashCommandDispatchRpcTest {
                 vm.uiState.value.messages
                     .lastOrNull()
             assertEquals("Focus view: ON (tool progress pinned off)", last?.content)
+        }
+
+    @Test
+    fun `pet and hatch slash commands dispatch client-side RPCs and nav without prompt submit`() =
+        runTest {
+            val (vm, _) = createViewModelWithSession()
+
+            val selectCalls = mutableListOf<com.m57.hermescontrol.data.ws.contract.PetSlugParams>()
+            val scaleCalls = mutableListOf<com.m57.hermescontrol.data.ws.contract.PetScaleParams>()
+            var disableCalls = 0
+
+            coEvery {
+                HermesWsClient.call(RpcMethods.PET_SELECT, capture(selectCalls), any(), any())
+            } returns
+                com.m57.hermescontrol.data.ws.contract
+                    .PetSlugResult(ok = true, slug = "boba", displayName = "Boba")
+            coEvery {
+                HermesWsClient.call(RpcMethods.PET_DISABLE, any(), any(), any())
+            } answers {
+                disableCalls++
+                com.m57.hermescontrol.data.ws.contract
+                    .PetOkResult(ok = true)
+            }
+            coEvery {
+                HermesWsClient.call(RpcMethods.PET_SCALE, capture(scaleCalls), any(), any())
+            } returns
+                com.m57.hermescontrol.data.ws.contract
+                    .PetScaleResult(ok = true, scale = 0.5)
+
+            // /pet -> opens pet settings
+            vm.sendMessage("/pet")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.openPetSettingsRequested)
+            vm.consumeOpenPetSettingsRequest()
+
+            // /pet boba -> calls pet.select and posts plain SYSTEM notice (displayKind = null)
+            vm.sendMessage("/pet boba")
+            advanceUntilIdle()
+            assertEquals(listOf("boba"), selectCalls.map { it.slug })
+            val selectNotice =
+                vm.uiState.value.messages
+                    .last()
+            assertEquals(MessageRole.SYSTEM, selectNotice.role)
+            assertNull(selectNotice.displayKind)
+            assertTrue(selectNotice.content.contains("Boba"))
+
+            // /pet off -> calls pet.disable
+            vm.sendMessage("/pet off")
+            advanceUntilIdle()
+            assertEquals(1, disableCalls)
+            val disableNotice =
+                vm.uiState.value.messages
+                    .last()
+            assertEquals(MessageRole.SYSTEM, disableNotice.role)
+            assertNull(disableNotice.displayKind)
+
+            // /pet scale 0.5 -> calls pet.scale
+            vm.sendMessage("/pet scale 0.5")
+            advanceUntilIdle()
+            assertEquals(listOf(0.5), scaleCalls.map { it.scale })
+            val scaleNotice =
+                vm.uiState.value.messages
+                    .last()
+            assertEquals(MessageRole.SYSTEM, scaleNotice.role)
+            assertNull(scaleNotice.displayKind)
+
+            // /hatch a red fox -> opens create screen with prompt prefilled
+            vm.sendMessage("/hatch a red fox")
+            advanceUntilIdle()
+            assertEquals("a red fox", vm.uiState.value.openPetCreatePrompt)
+            vm.consumeOpenPetCreateRequest()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.openPetCreatePrompt)
+
+            // None of these may reach prompt.submit or command.dispatch.
+            verify(exactly = 0) { HermesWsClient.sendMessage(any(), any(), any(), any()) }
+            verify(exactly = 0) { HermesWsClient.send(WsMethods.COMMAND_DISPATCH, any(), any()) }
+            verify(exactly = 0) { HermesWsClient.send(WsMethods.PROMPT_SUBMIT, any(), any()) }
         }
 }

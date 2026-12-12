@@ -47,6 +47,8 @@ object WsMethods {
     const val SESSION_ARCHIVE = "session.archive"
     const val PROFILES_CONFIGURE = "profiles.configure"
     const val PROFILES_LIST = "profiles.list"
+    const val PROFILES_GET_ASSET = "profiles.get_asset"
+    const val PROFILES_SET_ASSET = "profiles.set_asset"
     const val MODEL_OPTIONS = "model.options"
 
     // ── Projects ──────────────────────────────────────────────────────────
@@ -67,6 +69,9 @@ object WsMethods {
     const val PROMPT_CANCEL = "prompt.cancel"
     const val PROMPT_RECEIPT = "prompt.receipt"
     const val PROMPT_BTW = "prompt.btw"
+
+    /** Release the queued input a Stop held (`session.interrupt` with `hold_queue`). */
+    const val PROMPT_RESUME_QUEUE = "prompt.resume_queue"
     const val CLARIFY_RESPOND = "clarify.respond"
     const val CLARIFY_LOCK = "clarify.lock"
     const val APPROVAL_RESPOND = "approval.respond"
@@ -98,6 +103,7 @@ object WsMethods {
     const val VAULT_SOURCE_SET = "vault.source.set"
     const val VAULT_UNLOCK = "vault.unlock"
     const val VAULT_LOCK = "vault.lock"
+    const val VAULT_UPDATE = "vault.update"
 
     // ── Heartbeat & Latency (issue #1017) ──────────────────────────────────
 
@@ -113,6 +119,7 @@ object WsMethods {
      */
     const val GATEWAY_PING = "gateway.ping"
     const val CLIENT_CAPABILITIES = "client.capabilities"
+    const val CLIENT_HELLO = "client.hello"
     const val CLIENT_ACTIVITY = "client.activity"
 
     // ── Commands catalog ──────────────────────────────────────────────────
@@ -207,15 +214,44 @@ object WsMethods {
     /** Usage bars (token/cost breakdown the legacy credits block rendered). */
     const val USAGE_BARS = "usage.bars"
 
+    // ── Cron Inbox (board #1145) ────────────────────────────────────────
+    const val INBOX_LIST = "inbox.list"
+    const val INBOX_READ = "inbox.read"
+
     // ── Hosted Rooms (issue #416) ───────────────────────────────────────
     const val GROUPS_CAPABILITIES = "groups.capabilities"
     const val GROUPS_LIST = "groups.list"
+    const val GROUPS_CREATE = "groups.create"
+    const val GROUPS_DISBAND = "groups.disband"
+    const val GROUPS_RENAME = "groups.rename"
+    const val GROUPS_CONTINUE = "groups.continue"
+    const val GROUPS_ATTACHMENT_UPLOAD = "groups.attachment.upload"
+    const val GROUPS_ATTACHMENT_DOWNLOAD = "groups.attachment.download"
     const val GROUPS_STATE = "groups.state"
+    const val GROUPS_MEMBERS_UPDATE = "groups.members.update"
     const val GROUPS_LOG = "groups.log"
     const val GROUPS_SEND = "groups.send"
     const val GROUPS_STOP = "groups.stop"
     const val GROUPS_RETRY = "groups.retry"
     const val GROUPS_APPROVE = "groups.approve"
+
+    // ── Petdex companion (issue #2005) ──────────────────────────────────
+    const val PET_INFO = "pet.info"
+    const val PET_INFO_META = "pet.info.meta"
+    const val PET_GALLERY = "pet.gallery"
+    const val PET_SELECT = "pet.select"
+    const val PET_REMOVE = "pet.remove"
+    const val PET_EXPORT = "pet.export"
+    const val PET_RENAME = "pet.rename"
+    const val PET_THUMB = "pet.thumb"
+    const val PET_DISABLE = "pet.disable"
+    const val PET_SCALE = "pet.scale"
+
+    // Non-profile-scoped pet generation/cancel RPCs (gateway scoped=False).
+    const val PET_CANCEL = "pet.cancel"
+    const val PET_GENERATE_STATUS = "pet.generate.status"
+    const val PET_GENERATE = "pet.generate"
+    const val PET_HATCH = "pet.hatch"
 
     // ── Profile-scoped method set ────────────────────────────────────────
     // Methods that the TUI gateway resolves against the per-profile
@@ -258,6 +294,8 @@ object WsMethods {
             SESSION_WORKSPACE_MOVE, // methods_session.py: _profile_home(params) + _profile_db(params, writer=True)
             SESSION_EXPORT,
             SESSION_ARCHIVE, // methods_session.py: _profile_db(params, writer=True)
+            INBOX_LIST, // gateway/session_inbox.py: profile-scoped cron Inbox
+            INBOX_READ, // gateway/session_inbox.py: profile-scoped read watermark
             // session.most_recent uses _profile_db(params) too, but
             // mobile doesn't call it; documented for completeness.
             // Category (a): @_profile_scoped decorator
@@ -279,17 +317,17 @@ object WsMethods {
             PLUGINS_MANAGE, // methods_tools.py: @_scoped_rpc
             SUBAGENT_ROSTER, // methods_subagents.py: _profile_db(scope) limits rows to the profile's state.db
             MCP_SERVERS_STATUS, // methods_tools.py: @_scoped_rpc("status") — profile-scoped runtime rows (#419)
-            "pet.info", // line 1253
-            "pet.info.meta", // line 1279
-            "pet.cells", // line 1302
-            "pet.gallery", // line 1407
-            "pet.select", // line 1490
-            "pet.remove", // line 1517
-            "pet.export", // line 1547
-            "pet.rename", // line 1574
-            "pet.thumb", // line 1612
-            "pet.disable", // line 1647
-            "pet.scale", // line 1661
+            PET_INFO,
+            PET_INFO_META,
+            "pet.cells", // terminal half-block path; listed for completeness
+            PET_GALLERY,
+            PET_SELECT,
+            PET_REMOVE,
+            PET_EXPORT,
+            PET_RENAME,
+            PET_THUMB,
+            PET_DISABLE,
+            PET_SCALE,
             // Methods bound to a session, process or request. The multi-profile gateway
             // (gateway/session_controls.py) routes a call by `params.profile`; without it the
             // session is looked up in the profile of the WS ticket and may not be found.
@@ -316,6 +354,7 @@ object WsMethods {
             PROMPT_CANCEL,
             PROMPT_RECEIPT,
             PROMPT_BTW,
+            PROMPT_RESUME_QUEUE,
             CLARIFY_RESPOND,
             CLARIFY_LOCK,
             APPROVAL_RESPOND,

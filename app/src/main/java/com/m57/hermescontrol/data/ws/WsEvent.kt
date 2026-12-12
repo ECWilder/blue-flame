@@ -35,12 +35,16 @@ sealed class WsEvent {
     ) : WsEvent()
 
     /**
-     * `message.interim`: the agent sealed one reply segment. The chat seals
-     * interim text at tool.start, so only [StreamSegmentGate] reads this event.
+     * `message.interim`: the agent sealed one reply segment before a tool call.
+     * When `alreadyStreamed` is false (the model emitted interim narration without
+     * streaming `message.delta` tokens first), `text` carries the full narration
+     * that must be sealed into the live transcript immediately.
      */
     data class MessageInterim(
         val sessionId: String?,
         val stamp: SegmentStamp?,
+        val text: String = "",
+        val alreadyStreamed: Boolean = false,
     ) : WsEvent()
 
     data class ThinkingDelta(
@@ -476,8 +480,7 @@ sealed class WsEvent {
      * these when its on-disk signatures move (see [ChangeEvents] for the
      * vocabulary), so screens can refresh on change instead of blind-polling.
      * Backends without the feature simply never broadcast — consumers stay
-     * quiet. `pet.changed` exists on the backend but is intentionally NOT
-     * parsed: mobile has no pet feature.
+     * quiet.
      */
     data class ChangeEvent(
         val type: String,
@@ -574,6 +577,30 @@ sealed class WsEvent {
     /** Internal: replay could not cover the reconnect gap (truncated or epoch change) — UI must refetch history. */
     data class TranscriptResyncRequired(
         val sessionId: String,
+    ) : WsEvent()
+
+    // ── Pet creation progress (issue #2005) ──────────────────────────────
+
+    /**
+     * `pet.generate.progress`: init frame with `token` and `count` (so Stop can
+     * cancel before any draft arrives), followed by one frame per draft.
+     */
+    data class PetGenerateProgress(
+        val token: String,
+        val count: Int,
+        val index: Int? = null,
+        val dataUri: String? = null,
+    ) : WsEvent()
+
+    /**
+     * `pet.hatch.progress`: streaming row/phase progress while hatching a pet spritesheet.
+     */
+    data class PetHatchProgress(
+        val event: String,
+        val detail: String? = null,
+        val state: String? = null,
+        val done: Int? = null,
+        val total: Int? = null,
     ) : WsEvent()
 
     // ── Fallback ─────────────────────────────────────────────────────────
