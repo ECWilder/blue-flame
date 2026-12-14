@@ -15,7 +15,41 @@ phone is running and what we have ready for it.
 
 ## Built and available (not yet installed)
 
-### v5.0.0 fork debug — current, 2026-12-12
+### v5.1.1 fork debug — current, built 2026-12-14 (release publish pending)
+
+- **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
+  alongside the production app, does not overwrite it)
+- **Upstream base:** v5.1.1 — carries the fix for the issue Adora filed
+  (`#2069`): `prompt.history` `-32601` banners are silenced, the latch clears on
+  reconnect/profile switch; plus `picker_usage` gating and a `groups.create`
+  membership fix from upstream PR `#2072`. Also includes v5.1.0's
+  gateway-contract surfaces (usage, OAuth, history, plugins, cron) and its
+  chat/draft + WS-firewall hardening.
+- **Built from:** this fork, `main` at `0bb05392` (Merge tag `v5.1.1`)
+- **Build:** GitHub Actions run `49339752666`, `Fork Debug Build`, conclusion
+  `success` — run in `Septa-Serpenta-Seraph/hermes-mobile-build`, a build mirror,
+  because **GitHub Actions is disabled on the fork repository itself** (all three
+  workflows return HTTP 422 `Actions has been disabled for this repository` while
+  the repo API reports `enabled: true`; other repos dispatch fine, so it is
+  repo-specific and fork-related). Publishing to the mirror does not change the
+  fork's role for PRs and issues.
+- **APK:** `app-debug.apk`, 49,644,138 bytes (48 MB), 381 entries, 21 DEX files,
+  sha256 `47dd67cefa4c8f518d3857cd040d5f7d1b0548e3947fac1ee0f639574b51bd1b`.
+  Verified by parsing the APK bytes with
+  `~/.hermes/scripts/verify_fork_apk.py`: `APK Sig Block 42` present (v2/v3
+  signing, committed `app/debug.keystore`); binary manifest contains
+  `com.m57.hermescontrol.dev` and versionName `1.0-dev-dev`; all five widget
+  receivers present (`DailyActivityWidget`, `NewChatWidget`,
+  `SessionActivityWidget`, `SystemStatsWidget`, `TokenUsageWidget`) plus their
+  settings activities; and the `#2069` fix is compiled in —
+  `PromptHistoryRepository` + `JSON_RPC_METHOD_NOT_FOUND` in `classes14.dex`.
+- **Review notes:** permissions unchanged from v5.0.0 (10 → 10, checked before
+  merging); merge of upstream tag `v5.1.1` was conflict-free.
+- **Status:** APK is built, verified and sitting locally; the GitHub release was
+  **not** published — remote release creation needs Adora present to approve.
+- **Rollback:** `v5.0.0-fork-release` asset remains published.
+
+### v5.0.0 fork debug — previous, 2026-12-12
 
 - **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
   alongside the production app, does not overwrite it)
