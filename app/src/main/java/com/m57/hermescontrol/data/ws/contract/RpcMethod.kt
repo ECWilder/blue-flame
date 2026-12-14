@@ -62,6 +62,24 @@ object HermesRpcCaller : TypedRpcCaller {
     ): R = HermesWsClient.call(method, params, timeoutMs = timeoutMs)
 }
 
+/**
+ * [TypedRpcCaller] for background or best-effort RPC probes that handle their own
+ * errors/fallbacks. Passes `suppressErrorEvent = true` so `-32601` or transient
+ * failures never broadcast a global `WsEvent.RpcError` banner into chat (issue #2069).
+ */
+object SilentHermesRpcCaller : TypedRpcCaller {
+    override suspend fun <P, R> call(
+        method: RpcMethod<P, R>,
+        params: P,
+    ): R = HermesWsClient.call(method, params, suppressErrorEvent = true)
+
+    override suspend fun <P, R> call(
+        method: RpcMethod<P, R>,
+        params: P,
+        timeoutMs: Long,
+    ): R = HermesWsClient.call(method, params, timeoutMs = timeoutMs, suppressErrorEvent = true)
+}
+
 object RpcMethods {
     val SESSION_EVENTS_SINCE: RpcMethod<SessionEventsSinceParams, SessionEventsSinceResult> =
         RpcMethod(
@@ -626,6 +644,20 @@ object RpcMethods {
             JsonElement.serializer(),
         )
 
+    val PROMPT_HISTORY_LIST: RpcMethod<PromptHistoryListParams, PromptHistoryListResult> =
+        RpcMethod(
+            WsMethods.PROMPT_HISTORY_LIST,
+            PromptHistoryListParams.serializer(),
+            PromptHistoryListResult.serializer(),
+        )
+
+    val PROMPT_HISTORY_ADD: RpcMethod<PromptHistoryAddParams, PromptHistoryAddResult> =
+        RpcMethod(
+            WsMethods.PROMPT_HISTORY_ADD,
+            PromptHistoryAddParams.serializer(),
+            PromptHistoryAddResult.serializer(),
+        )
+
     // Passthrough JsonElement results: callers keep their existing legacy decoders.
     val CLIENT_CAPABILITIES: RpcMethod<ClientCapabilitiesParams, JsonElement> =
         RpcMethod(
@@ -669,6 +701,63 @@ object RpcMethods {
         RpcMethod(
             WsMethods.SLASH_EXEC,
             SlashExecParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    /** Authority-only fenced session mutation (`session.mutate`, e.g. `rewind` #2055). */
+    val SESSION_MUTATE: RpcMethod<SessionMutateParams, JsonElement> =
+        RpcMethod(
+            WsMethods.SESSION_MUTATE,
+            SessionMutateParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val PROMPT_BACKGROUND: RpcMethod<PromptBackgroundParams, JsonElement> =
+        RpcMethod(
+            WsMethods.PROMPT_BACKGROUND,
+            PromptBackgroundParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val RELOAD_MCP: RpcMethod<ReloadMcpParams, JsonElement> =
+        RpcMethod(
+            WsMethods.RELOAD_MCP,
+            ReloadMcpParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val SKILLS_RELOAD: RpcMethod<SkillsReloadParams, JsonElement> =
+        RpcMethod(
+            WsMethods.SKILLS_RELOAD,
+            SkillsReloadParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val ROLLBACK_LIST: RpcMethod<RollbackListParams, JsonElement> =
+        RpcMethod(
+            WsMethods.ROLLBACK_LIST,
+            RollbackListParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val ROLLBACK_DIFF: RpcMethod<RollbackDiffParams, JsonElement> =
+        RpcMethod(
+            WsMethods.ROLLBACK_DIFF,
+            RollbackDiffParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val ROLLBACK_RESTORE: RpcMethod<RollbackRestoreParams, JsonElement> =
+        RpcMethod(
+            WsMethods.ROLLBACK_RESTORE,
+            RollbackRestoreParams.serializer(),
+            JsonElement.serializer(),
+        )
+
+    val DELEGATION_PAUSE: RpcMethod<DelegationPauseParams, JsonElement> =
+        RpcMethod(
+            WsMethods.DELEGATION_PAUSE,
+            DelegationPauseParams.serializer(),
             JsonElement.serializer(),
         )
 
@@ -1001,12 +1090,21 @@ object RpcMethods {
             CONFIG_SET,
             CONFIG_GET,
             MODEL_OPTIONS,
+            PROMPT_HISTORY_LIST,
+            PROMPT_HISTORY_ADD,
             CLIENT_CAPABILITIES,
             CLIENT_HELLO,
             CLIENT_ACTIVITY,
             COMMANDS_CATALOG,
             COMMAND_DISPATCH,
             SLASH_EXEC,
+            PROMPT_BACKGROUND,
+            RELOAD_MCP,
+            SKILLS_RELOAD,
+            ROLLBACK_LIST,
+            ROLLBACK_DIFF,
+            ROLLBACK_RESTORE,
+            DELEGATION_PAUSE,
             FILE_ATTACH,
             IMAGE_ATTACH_BYTES,
             GROUPS_CAPABILITIES,

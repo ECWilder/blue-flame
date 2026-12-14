@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: gateway-contract-sync
@@ -15,7 +16,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,9 +27,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           scripts/sync-gateway-contract.sh main
-          if git diff --quiet -- app/src/test/resources/gateway-contract/openrpc.json; then
+          if git diff --quiet -- \
+            app/src/test/resources/gateway-contract/openrpc.json \
+            app/src/test/resources/gateway-contract/command-parity.md \
+            app/src/test/resources/gateway-contract/rest-routes.json \
+            app/src/test/resources/gateway-contract/authority-ws-methods.json; then
             git restore -- app/src/test/resources/gateway-contract/SOURCE
           fi
+      # Run all 5 gateway contract suites against the refreshed snapshot and auto-open/update/close issues.
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: true
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTED_KEY }}
+      - name: Run gateway contract suites
+        continue-on-error: true
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest \
+            --tests '*GatewayContractTest' \
+            --tests '*GatewayRouteContractTest' \
+            --tests '*GatewayCommandContractTest' \
+            --tests '*GatewayRestContractTest' \
+            --tests '*GatewayAuthoritySurfaceTest' \
+            --continue
+      - name: Report gateway contract drift issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 .github/scripts/report_gateway_contract_drift.py \
+            --repo "$GH_REPO" \
+            --run-url "$RUN_URL"
       # A separate token is required: PRs created with GITHUB_TOKEN do not run PR CI.
       - name: Require a token that can trigger PR CI
         env:
@@ -46,6 +82,9 @@ jobs:
           delete-branch: true
           add-paths: |
             app/src/test/resources/gateway-contract/openrpc.json
+            app/src/test/resources/gateway-contract/command-parity.md
+            app/src/test/resources/gateway-contract/rest-routes.json
+            app/src/test/resources/gateway-contract/authority-ws-methods.json
             app/src/test/resources/gateway-contract/SOURCE
           commit-message: 'chore: update gateway contract snapshot'
           title: 'chore: update gateway contract snapshot'
@@ -64,7 +103,7 @@ jobs:
 
             ## How to test
 
-            CI runs the unit tests, including GatewayRouteContractTest, against the updated contract. Check the PR's CI results; they are not known when this PR is created.
+            CI runs the full gateway contract suite (GatewayContractTest, GatewayRouteContractTest, GatewayCommandContractTest, GatewayRestContractTest, GatewayAuthoritySurfaceTest) against the updated snapshot. Check the PR's CI results; they are not known when this PR is created.
 
             ## Screenshots
 

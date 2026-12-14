@@ -54,6 +54,7 @@ import com.m57.hermescontrol.data.ws.JsonRpcError
 import com.m57.hermescontrol.data.ws.MALFORMED_APPROVAL_CODE
 import com.m57.hermescontrol.data.ws.MALFORMED_APPROVAL_MESSAGE
 import com.m57.hermescontrol.data.ws.ProjectsSource
+import com.m57.hermescontrol.data.ws.PromptHistoryRepository
 import com.m57.hermescontrol.data.ws.StreamSegmentGate
 import com.m57.hermescontrol.data.ws.WsEvent
 import com.m57.hermescontrol.data.ws.WsMethods
@@ -62,6 +63,7 @@ import com.m57.hermescontrol.data.ws.contract.CommandsCatalogParams
 import com.m57.hermescontrol.data.ws.contract.ConfigGetParams
 import com.m57.hermescontrol.data.ws.contract.ConfigSetParams
 import com.m57.hermescontrol.data.ws.contract.DESKTOP_SESSION_SOURCE
+import com.m57.hermescontrol.data.ws.contract.DelegationPauseParams
 import com.m57.hermescontrol.data.ws.contract.EmptyParams
 import com.m57.hermescontrol.data.ws.contract.FileAttachParams
 import com.m57.hermescontrol.data.ws.contract.ImageAttachBytesParams
@@ -69,8 +71,13 @@ import com.m57.hermescontrol.data.ws.contract.ImageAttachParams
 import com.m57.hermescontrol.data.ws.contract.PetScaleParams
 import com.m57.hermescontrol.data.ws.contract.PetSlugParams
 import com.m57.hermescontrol.data.ws.contract.ProcessStopParams
+import com.m57.hermescontrol.data.ws.contract.PromptBackgroundParams
 import com.m57.hermescontrol.data.ws.contract.PromptBtwParams
 import com.m57.hermescontrol.data.ws.contract.PromptImageRef
+import com.m57.hermescontrol.data.ws.contract.ReloadMcpParams
+import com.m57.hermescontrol.data.ws.contract.RollbackDiffParams
+import com.m57.hermescontrol.data.ws.contract.RollbackListParams
+import com.m57.hermescontrol.data.ws.contract.RollbackRestoreParams
 import com.m57.hermescontrol.data.ws.contract.RpcMethod
 import com.m57.hermescontrol.data.ws.contract.RpcMethods
 import com.m57.hermescontrol.data.ws.contract.SessionBranchParams
@@ -81,8 +88,10 @@ import com.m57.hermescontrol.data.ws.contract.SessionCreateParams
 import com.m57.hermescontrol.data.ws.contract.SessionIdParams
 import com.m57.hermescontrol.data.ws.contract.SessionInterruptParams
 import com.m57.hermescontrol.data.ws.contract.SessionListParams
+import com.m57.hermescontrol.data.ws.contract.SessionMutateParams
 import com.m57.hermescontrol.data.ws.contract.SessionResumeParams
 import com.m57.hermescontrol.data.ws.contract.SessionWorkspaceMoveParams
+import com.m57.hermescontrol.data.ws.contract.SkillsReloadParams
 import com.m57.hermescontrol.data.ws.contract.SlashExecParams
 import com.m57.hermescontrol.data.ws.contract.SubagentInterruptParams
 import com.m57.hermescontrol.data.ws.contract.SubagentSteerParams
@@ -130,13 +139,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -146,6 +158,7 @@ private const val MESSAGE_PAGE_SIZE = 150
 private const val TIMELINE_PAGE_SIZE = 500
 private const val HISTORY_WINDOW_SIZE = 120
 private const val MAX_PENDING_RECEIPT_LOOKUPS = 8
+private const val PROMPT_HISTORY_LOCAL_CAP = 100
 private const val ACCOUNT_USAGE_REFRESH_MS = 30_000L
 private const val VOICE_NOTE_OFFLINE_MESSAGE = "Voice note not sent — not connected"
 private const val VOICE_NOTE_EMPTY_MESSAGE = "No speech detected in the voice note"
@@ -284,6 +297,9 @@ data class ChatUiState(
     // #865). Empty until the local store loads; commands without recorded
     // usage keep their catalog order.
     val slashUsageCounts: Map<String, Int> = emptyMap(),
+    // Shared typed-prompt history (prompt.history.list), newest first, for composer
+    // autocomplete. Empty on gateways without the verbs.
+    val promptHistory: List<String> = emptyList(),
     // Transient nav request from /resume and /history (issue #864): the
     // screen consumes it by navigating to the history tab, then clears it.
     val openHistoryRequested: Boolean = false,
@@ -577,6 +593,7 @@ class ChatViewModel(
     private val voiceNoteRepository: VoiceNoteRepository = VoiceNoteRepository(),
     internal val onCompressionHistoryReplacedForTest: (() -> Unit)? = null,
     private val projectsSource: ProjectsSource = HermesProjectsSource(),
+    private val promptHistoryRepository: PromptHistoryRepository = PromptHistoryRepository(),
     private val attachmentStager: ChatAttachmentStager = HttpChatAttachmentStager(),
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, startCleanup = true)
@@ -744,8 +761,55 @@ class ChatViewModel(
 
     private fun resumeElapsedMs(): Long = (System.nanoTime() - resumeStartedAtNanos) / 1_000_000L
 
-    /** Runtime TUI session returned by session.resume; Desktop storage keeps the original ID. */
-    private var runtimeSessionId: String? = null
+    /**
+     * Single source of truth for the active chat viewport's session lifecycle
+     * (`Unbound` / `Draft` / `Minting` / `Bound`).
+     */
+    private var conversation: ActiveConversation = ActiveConversation.Unbound(generation = 0L)
+
+    /** Runtime TUI session returned by session.create/session.resume; null in drafts or while disconnected. */
+    private val runtimeSessionId: String?
+        get() = (conversation as? ActiveConversation.Bound)?.runtimeId
+
+    /** True while the new chat is a purely local draft (no server session exists yet). */
+    private val draftSession: Boolean
+        get() = conversation is ActiveConversation.Draft
+
+    /** Whether the gateway has confirmed a persisted DB row for the bound session. */
+    private val sessionHasServerPresence: Boolean
+        get() = (conversation as? ActiveConversation.Bound)?.hasServerPresence == true
+
+    /** Whether the bound session can be resumed on reconnect without creating a duplicate. */
+    private val canResumeBoundSessionOnReconnect: Boolean
+        get() = (conversation as? ActiveConversation.Bound)?.canResumeOnReconnect == true
+
+    private fun bindRuntime(
+        storageId: String,
+        runtimeId: String,
+        persistence: SessionPersistence,
+    ) {
+        val readOnly = (conversation as? ActiveConversation.Bound)?.readOnly == true
+        conversation =
+            ActiveConversation.Bound(
+                generation = sessionGeneration,
+                storageId = storageId,
+                runtimeId = runtimeId,
+                persistence = persistence,
+                readOnly = readOnly,
+            )
+    }
+
+    private fun markSessionServerPresence() {
+        val bound = conversation as? ActiveConversation.Bound ?: return
+        if (bound.persistence != SessionPersistence.CONFIRMED) {
+            conversation = bound.copy(persistence = SessionPersistence.CONFIRMED)
+        }
+    }
+
+    private fun clearBoundRuntimeId(newGeneration: Long = sessionGeneration) {
+        val bound = conversation as? ActiveConversation.Bound ?: return
+        conversation = bound.copy(generation = newGeneration, runtimeId = null)
+    }
 
     /** Issue #969: Prompt staged before session.create resolves. */
     private data class PendingPrompt(
@@ -757,74 +821,25 @@ class ChatViewModel(
         val mainTurnEpoch: Long,
     )
 
+    /**
+     * A draft's initial prompt whose `session.create` was still in flight when the user tapped `+`
+     * or switched away. When the reply lands, the prompt is dispatched to the minted session in
+     * the background without touching the active viewport.
+     */
+    private data class DetachedMint(
+        val scope: String,
+        val prompt: PendingPrompt,
+    )
+
     private var pendingInitialPrompt: PendingPrompt? = null
     private var pendingNewConversationSend: PendingSend? = null
-
-    /**
-     * True while the new chat is a draft: no session exists on the server yet. A gateway with a
-     * session authority saves the session when `session.create` is sent. Creating one on connect,
-     * on a profile switch or on "+" would fill History with empty sessions. As on Desktop
-     * (`createBackendSessionForSend`), the first action that needs a session creates it.
-     */
-    private var draftSession = false
+    private val detachedMintsByGeneration = ConcurrentHashMap<Long, DetachedMint>()
 
     /** Actions that wait for the draft's session. They run after the `session.create` reply. */
     private val afterDraftMintActions = mutableListOf<() -> Unit>()
 
-    /**
-     * A model picked in the draft. It is sent in `session.create` (model and provider), as on
-     * Desktop. [labelBeforePick] is the model label the draft showed before the first pick,
-     * so a model reset can put it back without any request.
-     */
-    private data class DraftModelPick(
-        val provider: String,
-        val model: String,
-        val labelBeforePick: String?,
-    )
-
-    private var draftModelPick: DraftModelPick? = null
-
-    /** Reasoning level and fast mode picked in the draft. They are also sent in `session.create`. */
-    private var draftReasoning: String? = null
-    private var draftFast: Boolean? = null
-
-    /** The draft settings sent with a `session.create` that has no reply yet. */
-    private data class DraftSettings(
-        val modelPick: DraftModelPick?,
-        val reasoning: String?,
-        val fast: Boolean?,
-    )
-
-    /**
-     * Set while a `session.create` sent from a draft waits for its reply. If the create fails or
-     * the socket drops first, these settings go back into the draft so the user can try again.
-     */
-    private var mintInFlight: DraftSettings? = null
-
     /** Shared content waiting for the new session it was routed to (#1601); survives session resets. */
     private var stagedShare: IncomingShare? = null
-
-    /**
-     * Whether the gateway has confirmed a persisted DB row for the current
-     * session. `session.create` does NOT persist a row until the first prompt
-     * (the gateway creates it lazily), so a freshly created session that has
-     * never been prompted CANNOT be resumed — `session.resume` on its storage
-     * key returns 4007 "session not found" and the REST transcript 404s.
-     * The flag is cleared on create/switch and set once the row is confirmed
-     * (REST 200, resume success, or a MessageStart = the server accepted a
-     * prompt). Reconnects skip the doomed resume while it is false (issue:
-     * 4007 "failed to load session" popup after tab switches).
-     */
-    private var sessionHasServerPresence = false
-
-    /**
-     * True when the current session was created by the session authority's `session.create`.
-     * That reply carries `authority_epoch`, and the gateway saves the session at once, not on the
-     * first prompt. After a reconnect the app must resume this session. If it created a new one,
-     * every trip to the background would leave an empty session in History.
-     * Only [handleGatewayReady] reads this flag. It does not change [sessionHasServerPresence].
-     */
-    private var createdSessionPersisted = false
 
     /** Dedupe guard for [recoverGoneSession] (WS reject + REST 404 land together). */
     private var sessionGoneRecoveryInFlight = false
@@ -1066,6 +1081,13 @@ class ChatViewModel(
             ioDispatcher = ioDispatcher,
             uiState = _uiState,
             runtimeSessionId = { runtimeSessionId },
+            canResetModel = {
+                when (val conv = conversation) {
+                    is ActiveConversation.Draft -> conv.settings.modelPick != null
+                    is ActiveConversation.Bound -> conv.runtimeId != null
+                    else -> false
+                }
+            },
             wsSend = { params, onSent -> wsClient.send(RpcMethods.CONFIG_SET, params, onSent) },
             trackRequest = { id, method -> trackRequest(id, method) },
             addAssistantMessage = { text -> addAssistantMessage(text) },
@@ -1284,18 +1306,32 @@ class ChatViewModel(
                     // runtime registry). Clear it so session-scoped RPCs can't
                     // fire with a stale id and 4001 "session not found";
                     // handleGatewayReady rebinds it on the re-resume.
-                    runtimeSessionId = null
                     resumedGeneration = -1L
                     hydratedGeneration = -1L
                     activeResumeRequestSequence = ++resumeRequestSequence
                     activeHydrationRequestSequence = ++hydrationRequestSequence
                     // Preserve metadata so late results and errors are rejected as stale.
                     sessionGeneration++
-                    // The reply of a draft's session.create is lost with the socket: reopen the draft
-                    // with its settings and give the first prompt back to the composer.
-                    if (mintInFlight != null) {
-                        restorePendingInitialPrompt(null)
-                        reopenDraftAfterFailedCreate()
+                    detachedMintsByGeneration.clear()
+                    when (val current = conversation) {
+                        is ActiveConversation.Bound -> {
+                            clearBoundRuntimeId(sessionGeneration)
+                        }
+
+                        is ActiveConversation.Minting -> {
+                            // The reply of a draft's session.create is lost with the socket:
+                            // reopen the draft with its settings and return the prompt to the composer.
+                            restorePendingInitialPrompt(null)
+                            reopenDraftAfterFailedCreate(sessionGeneration)
+                        }
+
+                        is ActiveConversation.Draft -> {
+                            conversation = current.copy(generation = sessionGeneration)
+                        }
+
+                        is ActiveConversation.Unbound -> {
+                            conversation = current.copy(generation = sessionGeneration)
+                        }
                     }
                     queueDrainJob?.cancel()
                     queueDrainJob = null
@@ -1338,14 +1374,15 @@ class ChatViewModel(
                 .collect { _ ->
                     scopeGeneration++
                     invalidateCommandCatalog(clearCatalog = true)
+                    promptHistoryRepository.resetSupportState()
+                    _uiState.update { it.copy(promptHistory = emptyList()) }
                     refreshSessionsJob?.cancel()
                     refreshSessionsJob = null
                     refreshProjectsJob?.cancel()
                     refreshProjectsJob = null
                     pendingGoneSessionNotice = false
-                    sessionHasServerPresence = false
-                    createdSessionPersisted = false
-                    resetSessionState(sessionId = null, title = "", isLoading = true)
+                    detachedMintsByGeneration.clear()
+                    resetSessionState(sessionId = null, title = "", isLoading = true, preserveDetachedMint = false)
                 }
         }
         // Same wipe when the CONNECTION profile changes (different server):
@@ -1357,14 +1394,15 @@ class ChatViewModel(
                 .collect { _ ->
                     scopeGeneration++
                     invalidateCommandCatalog(clearCatalog = true)
+                    promptHistoryRepository.resetSupportState()
+                    _uiState.update { it.copy(promptHistory = emptyList()) }
                     refreshSessionsJob?.cancel()
                     refreshSessionsJob = null
                     refreshProjectsJob?.cancel()
                     refreshProjectsJob = null
                     pendingGoneSessionNotice = false
-                    sessionHasServerPresence = false
-                    createdSessionPersisted = false
-                    resetSessionState(sessionId = null, title = "", isLoading = true)
+                    detachedMintsByGeneration.clear()
+                    resetSessionState(sessionId = null, title = "", isLoading = true, preserveDetachedMint = false)
                 }
         }
         // Slash-command usage ranking (issue #865): mirror the local usage
@@ -1448,6 +1486,8 @@ class ChatViewModel(
             )
         }
         cancelResumeRetry()
+        promptHistoryRepository.resetSupportState()
+        loadPromptHistory()
         loadSessions()
         // A new socket orphans in-flight catalog requests; refetch for the draft owner.
         invalidateCommandCatalog(clearCatalog = false)
@@ -1456,7 +1496,7 @@ class ChatViewModel(
         val currentId = _uiState.value.currentSessionId
         if (currentId != null) {
             // The gateway saved this session when it was created, so resume it. Do not create another.
-            if (sessionHasServerPresence || createdSessionPersisted) {
+            if (canResumeBoundSessionOnReconnect) {
                 resumeSession(currentId, sessionGeneration)
             } else {
                 // Issue #969: No server-side row yet — the gateway dropped the
@@ -1490,8 +1530,22 @@ class ChatViewModel(
         // #1779: a re-delivered clarify for a request that already closed must not
         // re-create its card (or stop the typing indicator of the running turn).
         if (event is WsEvent.ClarifyRequest && isClosedClarify(event)) return
-        // Clarify ids are unique per request, so record a close from any session.
+        // Clarify ids are unique per request, so record a close from any session
+        // before the firewall drops foreign-session events.
         if (event is WsEvent.ClarifyExpire) event.clarifyId?.let { settledClarifyIds.add(it) }
+        if (event is WsEvent.ServerRequestCancelled && event.method == "clarify") {
+            settledClarifyIds.add(event.id)
+        }
+        // Fail-closed firewall: drop any session-scoped event when in Draft/Minting/Unbound
+        // or when it targets a different session.
+        if (!ChatWsEventFirewall.shouldAccept(
+                event = event,
+                conversation = conversation,
+                allowUnscopedLegacyEvents = !wsClient.sessionAuthority,
+            )
+        ) {
+            return
+        }
         // Filter explicitly scoped terminal/start events before buffer resets and reduction.
         // Legacy unscoped failures are ambiguous across sessions, so fail closed: gateways
         // must include session_id for failed replies to be surfaced by this client.
@@ -1615,6 +1669,7 @@ class ChatViewModel(
                     _streamingState.value,
                     effectiveEvent,
                     runtimeSessionId ?: current.currentSessionId,
+                    alternateSessionId = current.currentSessionId,
                     // #1696: resolve MEDIA: directives inside the reduction so every
                     // seal path derives attachments synchronously.
                     mediaUrl = ::gatewayMediaUrl,
@@ -1636,9 +1691,7 @@ class ChatViewModel(
             }
 
             is WsEvent.SessionInfo -> {
-                val current = runtimeSessionId ?: _uiState.value.currentSessionId
-                // Ignore session.info events clearly tagged for a different session
-                if (event.sessionId == null || current == null || event.sessionId == current) {
+                if (isCurrentSession(event.sessionId)) {
                     handleSessionInfo(event.data)
                     // A workspace change alters which skills/commands the catalog exposes.
                     val cwd = event.data?.get("cwd") as? String
@@ -1670,12 +1723,12 @@ class ChatViewModel(
                     mainTurnEpoch++
                     mainTurnBusy = true
                     activeTurnModelGeneration = modelGeneration
+                    // The server accepted a prompt for this session — its DB row
+                    // now exists (created lazily at prompt.submit), so a reconnect
+                    // resume will succeed.
+                    markSessionServerPresence()
+                    streamingController.beginStreamingMessage()
                 }
-                // The server accepted a prompt for this session — its DB row
-                // now exists (created lazily at prompt.submit), so a reconnect
-                // resume will succeed.
-                sessionHasServerPresence = true
-                streamingController.beginStreamingMessage()
             }
 
             is WsEvent.MessageComplete -> {
@@ -1694,9 +1747,9 @@ class ChatViewModel(
                     }
                     retireReceiptForPersistedTurn(parsePersistedTurn(event.rawPayload))
                     refreshSendReceipts()
+                    // Buffers cleared before reduce; ViewModel resets them after
+                    streamingController.resetStreaming()
                 }
-                // Buffers cleared before reduce; ViewModel resets them after
-                streamingController.resetStreaming()
             }
 
             is WsEvent.MessageDone -> {
@@ -1704,23 +1757,27 @@ class ChatViewModel(
                     mainTurnBusy = false
                     lastMainCompletionAt = System.currentTimeMillis()
                     refreshSendReceipts()
+                    streamingController.resetStreaming()
                 }
-                streamingController.resetStreaming()
             }
 
             is WsEvent.MessageInterim -> {
-                if (isCurrentSession(event.sessionId)) mainTurnBusy = true
-                streamingController.clearStreamingBuffers()
+                if (isCurrentSession(event.sessionId)) {
+                    mainTurnBusy = true
+                    streamingController.clearStreamingBuffers()
+                }
             }
 
             is WsEvent.ToolStart -> {
-                if (isCurrentSession(event.sessionId)) mainTurnBusy = true
-                // Issue #771: the reducer keeps the streaming message (and its
-                // reasoning) alive across the tool call so the finalized answer
-                // retains the thinking card. Only the token buffers are cleared
-                // here — resetStreaming() would wipe streamingMessage +
-                // reasoningText and re-introduce the mid-turn reasoning vanish.
-                streamingController.clearStreamingBuffers()
+                if (isCurrentSession(event.sessionId)) {
+                    mainTurnBusy = true
+                    // Issue #771: the reducer keeps the streaming message (and its
+                    // reasoning) alive across the tool call so the finalized answer
+                    // retains the thinking card. Only the token buffers are cleared
+                    // here — resetStreaming() would wipe streamingMessage +
+                    // reasoningText and re-introduce the mid-turn reasoning vanish.
+                    streamingController.clearStreamingBuffers()
+                }
             }
 
             is WsEvent.RpcResult -> {
@@ -2084,11 +2141,11 @@ class ChatViewModel(
         }
     }
 
-    /** Checks if an incoming WS event belongs to the currently active session. */
+    /** Checks if an incoming WS event belongs to the currently bound session. */
     private fun isCurrentSession(eventSessionId: String?): Boolean {
-        // If the event has no session ID, process it (legacy compatibility)
-        if (eventSessionId == null) return true
-        return eventSessionId == runtimeSessionId || eventSessionId == _uiState.value.currentSessionId
+        val bound = conversation as? ActiveConversation.Bound ?: return false
+        if (eventSessionId == null) return !wsClient.sessionAuthority
+        return bound.matchesSessionId(eventSessionId)
     }
 
     private fun dispatchReducerEffects(effects: List<ReducerEffect>) {
@@ -2487,6 +2544,17 @@ class ChatViewModel(
         val request = sessionRequestById.remove(id)
         branchWholeRequests.remove(id)
         if (request != null && isStaleSessionRequest(request)) {
+            if (method == WsMethods.SESSION_CREATE) {
+                val detached = detachedMintsByGeneration.remove(request.generation)
+                if (detached != null && detached.scope == sendScope()) {
+                    val resultMap = result as? Map<String, Any?>
+                    val runtimeId = (resultMap?.get("session_id") as? String)?.takeIf { it.isNotBlank() }
+                    if (runtimeId != null) {
+                        val storageId = resultMap["stored_session_id"] as? String ?: runtimeId
+                        dispatchDetachedMintPrompt(detached, storageId, runtimeId, request.generation)
+                    }
+                }
+            }
             settleStaleOutgoingResult(id, method, result, request)
             hardInterruptRequestById.remove(id)?.let { tracked ->
                 val receipt = sendStore.all().firstOrNull { it.id == tracked.messageId }
@@ -2513,16 +2581,18 @@ class ChatViewModel(
                     return
                 }
                 val storageId = resultMap["stored_session_id"] as? String ?: runtimeId
-                runtimeSessionId = runtimeId
+                // A reply with `authority_epoch` comes from the session authority, which already saved the session.
+                // Legacy gateways persist the row lazily on the first prompt.
+                val persistence =
+                    if (resultMap.containsKey("authority_epoch")) {
+                        SessionPersistence.AUTHORITY_PERSISTED
+                    } else {
+                        SessionPersistence.EPHEMERAL
+                    }
+                bindRuntime(storageId, runtimeId, persistence)
                 applyQueueHeld(resultMap, Long.MAX_VALUE)
-                mintInFlight = null
                 connectionOperationDelegate.bindSession(runtimeId)
                 fetchCommandCatalog()
-                // The gateway persists the row lazily on the first prompt —
-                // do not resume this key until presence is confirmed.
-                sessionHasServerPresence = false
-                // A reply with `authority_epoch` comes from the session authority, which already saved the session.
-                createdSessionPersisted = resultMap.containsKey("authority_epoch")
                 sessionGoneRecoveryInFlight = false
                 cancelAccountUsageRefresh()
                 _uiState.update {
@@ -2621,13 +2691,11 @@ class ChatViewModel(
                         title = (resultMap["title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
                         isLoading = false,
                     )
-                runtimeSessionId = runtimeId
+                bindRuntime(storageId, runtimeId, SessionPersistence.EPHEMERAL)
                 connectionOperationDelegate.bindSession(runtimeId)
                 fetchCommandCatalog()
                 resumedGeneration = generation
                 ActiveSessionHolder.set(runtimeId, storageId)
-                sessionHasServerPresence = false
-                createdSessionPersisted = false
                 sessionGoneRecoveryInFlight = false
                 addSystemMessage("Session branched", persist = true)
                 if (resultMap["branched_session_id"] is String) {
@@ -2676,7 +2744,8 @@ class ChatViewModel(
                     handleResumeFailure(sessionId, resumeRequest.generation, "Invalid session resume response")
                     return
                 }
-                runtimeSessionId = runtimeId
+                // Resume succeeded — the gateway confirmed the DB row.
+                bindRuntime(sessionId, runtimeId, SessionPersistence.CONFIRMED)
                 Log.i(TAG, "session.resume bound runtime after ${resumeElapsedMs()}ms")
                 applyQueueHeld(resultMap, resumeRequest.resumeSequence)
                 connectionOperationDelegate.bindSession(runtimeId)
@@ -2684,8 +2753,6 @@ class ChatViewModel(
                 val running = resultMap["running"] as? Boolean
                 mainTurnBusy = running ?: false
                 if (running != null && !isAwaitingUserInput(resultMap)) reconcileServerRunState(running)
-                // Resume succeeded — the gateway confirmed the DB row.
-                sessionHasServerPresence = true
 
                 // Parse session info from backend — model, provider, reasoning_effort
                 val infoMap = resultMap["info"] as? Map<String, Any?>
@@ -3010,6 +3077,9 @@ class ChatViewModel(
         val request = sessionRequestById.remove(id)
         val pendingBranch = branchWholeRequests.remove(id)
         if (request != null && isStaleSessionRequest(request)) {
+            if (method == WsMethods.SESSION_CREATE) {
+                detachedMintsByGeneration.remove(request.generation)
+            }
             outgoingRequestById.remove(id)?.let { messageId ->
                 if (ownsOutgoingReceipt(request, messageId) &&
                     sendStore.all().any { it.id == messageId && it.state == PendingSendState.SENDING }
@@ -3154,14 +3224,66 @@ class ChatViewModel(
      * settings it had. Actions queued in [afterDraftMintActions] stay queued and run after the
      * next successful create.
      */
-    private fun reopenDraftAfterFailedCreate() {
-        val settings = mintInFlight ?: return
-        mintInFlight = null
-        draftSession = true
-        draftModelPick = settings.modelPick
-        draftReasoning = settings.reasoning
-        draftFast = settings.fast
+    private fun reopenDraftAfterFailedCreate(generation: Long = sessionGeneration) {
+        val minting = conversation as? ActiveConversation.Minting ?: return
+        conversation = ActiveConversation.Draft(generation = generation, settings = minting.settings)
         _uiState.update { it.copy(isDraftSession = true, resumeError = null) }
+    }
+
+    /**
+     * Submits a prompt from a draft whose `session.create` resolved after the user had already
+     * tapped `+` or switched to another conversation. Never touches the active viewport state.
+     */
+    private fun dispatchDetachedMintPrompt(
+        detached: DetachedMint,
+        storageId: String,
+        runtimeId: String,
+        mintGeneration: Long,
+    ) {
+        val prompt = detached.prompt
+        val receipt =
+            PendingSend(
+                id = prompt.userMessage.id,
+                scope = detached.scope,
+                sessionId = storageId,
+                text = prompt.text,
+                attachments = prompt.attachments,
+                mode = BusySendMode.CORRECT,
+                state = PendingSendState.SENDING,
+                createdAt = prompt.createdAt,
+            )
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                sendStore.put(receipt)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "Failed to persist detached mint receipt for $storageId", e)
+            }
+            runCatching { repo.persistMessage(prompt.userMessage, storageId) }
+            val onSent: (String) -> Unit = { reqId ->
+                trackSessionRequest(
+                    id = reqId,
+                    method = WsMethods.PROMPT_SUBMIT,
+                    generation = mintGeneration,
+                    sessionId = storageId,
+                    receiptScope = detached.scope,
+                    receiptAttempt = receipt.attempts,
+                )
+                outgoingRequestById[reqId] = prompt.userMessage.id
+            }
+            try {
+                wsClient.sendMessage(
+                    runtimeId,
+                    prompt.text,
+                    onSent = onSent,
+                )
+                loadSessions()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w(TAG, "Failed to submit detached mint prompt for $storageId", e)
+                sendStore.update(prompt.userMessage.id) { it.copy(state = PendingSendState.UNKNOWN) }
+            }
+        }
     }
 
     // ── Send message ─────────────────────────────────────────────────────
@@ -3978,6 +4100,29 @@ class ChatViewModel(
         }
     }
 
+    /** Load the shared prompt history for composer autocomplete (best-effort). */
+    private fun loadPromptHistory() {
+        val expectedGeneration = scopeGeneration
+        viewModelScope.launch {
+            val entries = promptHistoryRepository.list() ?: return@launch
+            if (scopeGeneration != expectedGeneration) return@launch
+            _uiState.update { it.copy(promptHistory = entries) }
+        }
+    }
+
+    /**
+     * Mirror a sent prompt into the shared history: prepend locally right away and
+     * append server-side (the gateway skips repeats of the newest entry).
+     */
+    private fun recordPromptHistory(text: String) {
+        if (text.isBlank()) return
+        _uiState.update { state ->
+            val rest = state.promptHistory.filterNot { it == text }
+            state.copy(promptHistory = (listOf(text) + rest).take(PROMPT_HISTORY_LOCAL_CAP))
+        }
+        viewModelScope.launch { promptHistoryRepository.add(text) }
+    }
+
     /**
      * Send a user prompt, uploading any pending attachments to the backend
      * first via their dedicated RPC methods.
@@ -4022,6 +4167,8 @@ class ChatViewModel(
             listOf(_uiState.value.currentSessionId, text, attachments.joinToString { it.uri }).joinToString("\u001f")
         val now = System.nanoTime()
         if (submissionKey == lastSubmissionKey && now - lastSubmissionAt < 500_000_000L) return false
+
+        recordPromptHistory(trimmed)
         val wasStreaming = mainTurnBusy
         val clickedMainTurnEpoch = mainTurnEpoch
         val hasOutstandingDelivery =
@@ -5175,6 +5322,34 @@ class ChatViewModel(
                 handleUndoCommand(result.count)
             }
 
+            is SlashResult.Retry -> {
+                performRetry()
+            }
+
+            is SlashResult.Steer -> {
+                handleSteerCommand(result.text)
+            }
+
+            is SlashResult.Background -> {
+                handleBackgroundCommand(result.text)
+            }
+
+            is SlashResult.ReloadMcp -> {
+                handleReloadMcpCommand(confirm = result.confirm, always = result.always)
+            }
+
+            is SlashResult.ReloadSkills -> {
+                handleReloadSkillsCommand()
+            }
+
+            is SlashResult.Rollback -> {
+                handleRollbackCommand(result.arg)
+            }
+
+            is SlashResult.Agents -> {
+                handleAgentsCommand(result.arg)
+            }
+
             is SlashResult.Compress -> {
                 compressSession(result.focusTopic)
             }
@@ -5647,18 +5822,389 @@ class ChatViewModel(
         viewModelScope.launch {
             slashUsageStore.recordUse("/undo")
         }
+        if (wsClient.sessionAuthority) {
+            val trimmed = count.trim()
+            val turns =
+                if (trimmed.isEmpty()) {
+                    1
+                } else {
+                    trimmed.toIntOrNull()?.takeIf { it > 0 }
+                        ?: run {
+                            addAssistantMessage("Usage: /undo [N]")
+                            return
+                        }
+                }
+            val target = findRewindTargetMessage(turns)
+            if (target == null) {
+                addAssistantMessage("Nothing to undo in this session.")
+                return
+            }
+            val targetRowId = target.serverRowId
+            if (targetRowId == null || targetRowId <= 0L) {
+                addAssistantMessage("Wait for the last message to finish saving, then try /undo again.")
+                return
+            }
+            viewModelScope.launch(ioDispatcher) {
+                try {
+                    val result = callAuthorityRewind(sessionId, targetRowId)
+                    val prefill =
+                        (result["target_message"] as? JsonPrimitive)
+                            ?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                            ?: target.content
+                    val rewound = (result["rewound_count"] as? JsonPrimitive)?.intOrNull
+                    val notice =
+                        if (rewound != null && rewound > 0) {
+                            "Rewound $rewound message${if (rewound == 1) "" else "s"}."
+                        } else {
+                            ""
+                        }
+                    handlePrefillResult(prefill, notice)
+                } catch (e: HermesWsClient.HermesRpcException) {
+                    addAssistantMessage(e.message ?: "Failed to undo.")
+                } catch (e: Exception) {
+                    addAssistantMessage(e.message ?: "Failed to undo.")
+                }
+            }
+            return
+        }
         viewModelScope.launch(ioDispatcher) {
             try {
+                val legacyVerb = "undo"
                 val result =
                     wsClient.call(
                         RpcMethods.COMMAND_DISPATCH,
-                        CommandDispatchParams(name = "undo", arg = count, sessionId = sessionId),
+                        CommandDispatchParams(name = legacyVerb, arg = count, sessionId = sessionId),
                     )
                 handleDispatchResult(result.toAny())
             } catch (e: HermesWsClient.HermesRpcException) {
                 addAssistantMessage(e.message ?: "Failed to undo.")
             } catch (e: Exception) {
                 addAssistantMessage(e.message ?: "Failed to undo.")
+            }
+        }
+    }
+
+    private fun performRetry() {
+        val sessionId = runtimeSessionId
+        if (sessionId == null) {
+            addAssistantMessage("No active session to retry.")
+            return
+        }
+        val target = findRewindTargetMessage(turns = 1)
+        if (target == null) {
+            addAssistantMessage("Nothing to retry in this session.")
+            return
+        }
+        if (wsClient.sessionAuthority) {
+            val targetRowId = target.serverRowId
+            if (targetRowId == null || targetRowId <= 0L) {
+                addAssistantMessage("Wait for the last message to finish saving, then try /retry again.")
+                return
+            }
+            val storageSessionId = _uiState.value.currentSessionId
+            val generation = sessionGeneration
+            viewModelScope.launch(ioDispatcher) {
+                try {
+                    val result = callAuthorityRewind(sessionId, targetRowId)
+                    val promptText =
+                        (result["target_message"] as? JsonPrimitive)
+                            ?.contentOrNull
+                            ?.takeIf { it.isNotBlank() }
+                            ?: target.content
+                    if (storageSessionId != null) {
+                        repo.clearMessagesForSession(storageSessionId)
+                        _uiState.update { it.copy(messages = emptyList()) }
+                        loadSessionMessages(storageSessionId, generation)
+                    }
+                    withContext(Dispatchers.Main) {
+                        submitPrompt(promptText)
+                    }
+                } catch (e: HermesWsClient.HermesRpcException) {
+                    addAssistantMessage(e.message ?: "Failed to retry.")
+                } catch (e: Exception) {
+                    addAssistantMessage(e.message ?: "Failed to retry.")
+                }
+            }
+            return
+        }
+        dispatchViaRpc("/retry")
+    }
+
+    /**
+     * Find the N-th newest live user message eligible for `session.mutate(operation="rewind")` (#2055):
+     * `role == USER`, not a timeline marker (`displayKind` empty or `"steer"`), and not the local
+     * `/undo` or `/retry` command bubble itself.
+     */
+    private fun findRewindTargetMessage(turns: Int): ChatMessage? {
+        val eligible =
+            _uiState.value.messages.filter { msg ->
+                msg.role == MessageRole.USER &&
+                    (msg.displayKind.isNullOrEmpty() || msg.displayKind == "steer") &&
+                    msg.serverRowId != null &&
+                    msg.serverRowId > 0L
+            }
+        if (eligible.size < turns) return null
+        return eligible[eligible.size - turns]
+    }
+
+    private suspend fun callAuthorityRewind(
+        sessionId: String,
+        targetRowId: Long,
+    ): JsonObject {
+        val params =
+            SessionMutateParams(
+                sessionId = sessionId,
+                operation = "rewind",
+                payload = buildJsonObject { put("target_message_id", targetRowId) },
+            )
+        val raw =
+            try {
+                wsClient.call(RpcMethods.SESSION_MUTATE, params)
+            } catch (e: HermesWsClient.HermesRpcException) {
+                val reason = ((e.data as? JsonObject)?.get("reason") as? JsonPrimitive)?.contentOrNull
+                if (reason == "revision_conflict" || reason == "stale_generation") {
+                    wsClient.call(RpcMethods.SESSION_MUTATE, params)
+                } else {
+                    throw e
+                }
+            }
+        return raw as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    private fun handleSteerCommand(text: String) {
+        if (text.isBlank()) {
+            addAssistantMessage("Usage: /steer <message>")
+            return
+        }
+        val sessionId = runtimeSessionId
+        if (sessionId == null) {
+            addAssistantMessage("No active session to steer.")
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val result =
+                    wsClient.call(
+                        RpcMethods.SESSION_STEER,
+                        SessionCorrectionParams(sessionId = sessionId, text = text),
+                    )
+                val status = result.status?.takeIf { it.isNotBlank() } ?: "steered"
+                addAssistantMessage("Steered active turn ($status).")
+            } catch (e: Exception) {
+                addAssistantMessage("/steer: ${e.message ?: "failed"}")
+            }
+        }
+    }
+
+    private fun handleBackgroundCommand(text: String) {
+        if (text.isBlank()) {
+            addAssistantMessage("Usage: /bg <prompt>")
+            return
+        }
+        val sessionId = runtimeSessionId
+        if (sessionId == null) {
+            addAssistantMessage("No active session for background prompt.")
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val raw =
+                    wsClient.call(
+                        RpcMethods.PROMPT_BACKGROUND,
+                        PromptBackgroundParams(sessionId = sessionId, text = text),
+                    )
+                val taskId = ((raw as? JsonObject)?.get("task_id") as? JsonPrimitive)?.contentOrNull
+                addAssistantMessage(
+                    if (!taskId.isNullOrBlank()) {
+                        "Started background task $taskId."
+                    } else {
+                        "Started background prompt."
+                    },
+                )
+            } catch (e: Exception) {
+                addAssistantMessage("/bg: ${e.message ?: "failed"}")
+            }
+        }
+    }
+
+    private fun handleReloadMcpCommand(
+        confirm: Boolean,
+        always: Boolean,
+    ) {
+        val sessionId = runtimeSessionId
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val raw =
+                    wsClient.call(
+                        RpcMethods.RELOAD_MCP,
+                        ReloadMcpParams(
+                            sessionId = sessionId,
+                            confirm = if (confirm) true else null,
+                            always = if (always) true else null,
+                        ),
+                    )
+                val obj = raw as? JsonObject
+                val message = (obj?.get("message") as? JsonPrimitive)?.contentOrNull
+                val status = (obj?.get("status") as? JsonPrimitive)?.contentOrNull
+                addAssistantMessage(
+                    message?.takeIf { it.isNotBlank() }
+                        ?: status?.takeIf { it.isNotBlank() }?.let { "MCP reload: $it" }
+                        ?: "MCP servers reloaded.",
+                )
+            } catch (e: Exception) {
+                addAssistantMessage("/reload mcp: ${e.message ?: "failed"}")
+            }
+        }
+    }
+
+    private fun handleReloadSkillsCommand() {
+        val sessionId = runtimeSessionId
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                val raw =
+                    wsClient.call(
+                        RpcMethods.SKILLS_RELOAD,
+                        SkillsReloadParams(sessionId = sessionId),
+                    )
+                val obj = raw as? JsonObject
+                val output =
+                    (obj?.get("output") as? JsonPrimitive)?.contentOrNull
+                        ?: (obj?.get("result") as? JsonPrimitive)?.contentOrNull
+                addAssistantMessage(output?.takeIf { it.isNotBlank() } ?: "Skills reloaded.")
+            } catch (e: Exception) {
+                addAssistantMessage("/reload skills: ${e.message ?: "failed"}")
+            }
+        }
+    }
+
+    private fun handleRollbackCommand(arg: String) {
+        val sessionId = runtimeSessionId
+        if (sessionId == null) {
+            addAssistantMessage("No active session for rollback.")
+            return
+        }
+        val tokens = arg.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                when {
+                    tokens.isEmpty() || tokens[0].equals("list", ignoreCase = true) -> {
+                        val raw = wsClient.call(RpcMethods.ROLLBACK_LIST, RollbackListParams(sessionId = sessionId))
+                        val obj = raw as? JsonObject
+                        val checkpoints = obj?.get("checkpoints") as? JsonArray
+                        if (checkpoints.isNullOrEmpty()) {
+                            addAssistantMessage("No filesystem checkpoints available.")
+                        } else {
+                            val lines =
+                                checkpoints.mapNotNull { el ->
+                                    val cp = el as? JsonObject ?: return@mapNotNull null
+                                    val hash = (cp["hash"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                                    val label =
+                                        (cp["message"] as? JsonPrimitive)?.contentOrNull
+                                            ?: (cp["summary"] as? JsonPrimitive)?.contentOrNull
+                                            ?: ""
+                                    if (label.isNotBlank()) "- `$hash`: $label" else "- `$hash`"
+                                }
+                            addAssistantMessage(
+                                if (lines.isEmpty()) {
+                                    "No filesystem checkpoints available."
+                                } else {
+                                    "Checkpoints:\n" + lines.joinToString("\n")
+                                },
+                            )
+                        }
+                    }
+
+                    tokens[0].equals("diff", ignoreCase = true) -> {
+                        val hash = tokens.getOrNull(1)
+                        if (hash.isNullOrBlank()) {
+                            addAssistantMessage("Usage: /rollback diff <hash>")
+                            return@launch
+                        }
+                        val raw =
+                            wsClient.call(
+                                RpcMethods.ROLLBACK_DIFF,
+                                RollbackDiffParams(sessionId = sessionId, hash = hash),
+                            )
+                        val obj = raw as? JsonObject
+                        val rendered =
+                            (obj?.get("rendered") as? JsonPrimitive)?.contentOrNull
+                                ?: (obj?.get("diff") as? JsonPrimitive)?.contentOrNull
+                                ?: (obj?.get("stat") as? JsonPrimitive)?.contentOrNull
+                        addAssistantMessage(rendered?.takeIf { it.isNotBlank() } ?: "No diff for checkpoint $hash.")
+                    }
+
+                    else -> {
+                        val isRestoreKeyword = tokens[0].equals("restore", ignoreCase = true)
+                        val hash = if (isRestoreKeyword) tokens.getOrNull(1) else tokens[0]
+                        val filePath = if (isRestoreKeyword) tokens.getOrNull(2) else tokens.getOrNull(1)
+                        if (hash.isNullOrBlank()) {
+                            addAssistantMessage("Usage: /rollback [list | diff <hash> | <hash> [file]]")
+                            return@launch
+                        }
+                        val raw =
+                            wsClient.call(
+                                RpcMethods.ROLLBACK_RESTORE,
+                                RollbackRestoreParams(
+                                    sessionId = sessionId,
+                                    hash = hash,
+                                    filePath = filePath,
+                                ),
+                            )
+                        val obj = raw as? JsonObject
+                        val error = (obj?.get("error") as? JsonPrimitive)?.contentOrNull
+                        val restoredTo = (obj?.get("restored_to") as? JsonPrimitive)?.contentOrNull ?: hash
+                        val reason = (obj?.get("reason") as? JsonPrimitive)?.contentOrNull
+                        addAssistantMessage(
+                            when {
+                                !error.isNullOrBlank() -> "/rollback: $error"
+                                !reason.isNullOrBlank() -> "Rollback ($restoredTo): $reason"
+                                else -> "Restored checkpoint $restoredTo."
+                            },
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                addAssistantMessage("/rollback: ${e.message ?: "failed"}")
+            }
+        }
+    }
+
+    private fun handleAgentsCommand(arg: String) {
+        val verb = arg.trim().lowercase()
+        viewModelScope.launch(ioDispatcher) {
+            try {
+                if (verb == "pause" || verb == "resume") {
+                    val raw =
+                        wsClient.call(
+                            RpcMethods.DELEGATION_PAUSE,
+                            DelegationPauseParams(paused = verb == "pause"),
+                        )
+                    val paused = ((raw as? JsonObject)?.get("paused") as? JsonPrimitive)?.contentOrNull
+                    addAssistantMessage(
+                        if (paused == "true" || verb == "pause") "Delegations paused." else "Delegations resumed.",
+                    )
+                    return@launch
+                }
+                val sessionId = runtimeSessionId
+                if (sessionId == null) {
+                    addAssistantMessage("No active session.")
+                    return@launch
+                }
+                val raw = wsClient.call(RpcMethods.SUBAGENT_LIST, SessionIdParams(sessionId = sessionId))
+                val obj = raw as? JsonObject
+                val subagents = (obj?.get("subagents") as? JsonArray).orEmpty()
+                val delegations = (obj?.get("delegations") as? JsonArray).orEmpty()
+                if (subagents.isEmpty() && delegations.isEmpty()) {
+                    addAssistantMessage("No active subagents or delegations.")
+                } else {
+                    addAssistantMessage(
+                        "Active subagents: ${subagents.size}, delegations: ${delegations.size}. " +
+                            "Use `/agents pause` or `/agents resume` to control delegation.",
+                    )
+                }
+            } catch (e: Exception) {
+                addAssistantMessage("/agents: ${e.message ?: "failed"}")
             }
         }
     }
@@ -5807,7 +6353,7 @@ class ChatViewModel(
             val runtimeId =
                 resumed.sessionId?.takeIf { it.isNotBlank() }
                     ?: throw IllegalStateException("Compression committed, but session resume returned no session id")
-            runtimeSessionId = runtimeId
+            bindRuntime(sessionId, runtimeId, SessionPersistence.CONFIRMED)
             connectionOperationDelegate.bindSession(runtimeId)
             ActiveSessionHolder.set(runtimeId, sessionId)
         }
@@ -5866,7 +6412,7 @@ class ChatViewModel(
                     ?.let { if (resumed == null) it - "running" else it }
             handleSessionInfo(infoMap)
         }
-        if (isCurrentSessionRequest(sessionId, generation)) sessionHasServerPresence = true
+        if (isCurrentSessionRequest(sessionId, generation)) markSessionServerPresence()
     }
 
     private fun handlePrefillResult(
@@ -6285,19 +6831,31 @@ class ChatViewModel(
         project: ProjectInfo? = null,
         mintNow: Boolean = false,
     ) {
-        // A fresh create has no persisted row until the first prompt.
-        sessionHasServerPresence = false
-        // Do not keep the flag of the previous session. The reply to this create sets it.
-        createdSessionPersisted = false
-        val generation = resetSessionState(sessionId = null, title = "", isLoading = setLoading && mintNow)
+        val state = _uiState.value
+        val currentDraft = conversation as? ActiveConversation.Draft
         val cwd = project?.launchCwd
+        if (!mintNow &&
+            currentDraft != null &&
+            currentDraft.settings.isDefault &&
+            state.stagedProject == null &&
+            cwd == null &&
+            state.messages.isEmpty() &&
+            state.pendingAttachments.isEmpty() &&
+            state.pendingSharedText == null &&
+            state.errorMessage == null &&
+            state.resumeError == null
+        ) {
+            return
+        }
+        val generation = resetSessionState(sessionId = null, title = "", isLoading = setLoading && mintNow)
         _uiState.update { it.copy(stagedProject = project.takeIf { cwd != null }) }
         if (!mintNow) {
-            draftSession = true
+            conversation = ActiveConversation.Draft(generation = generation)
             _uiState.update { it.copy(isDraftSession = true) }
             loadDraftDefaultModel(generation)
             return
         }
+        conversation = ActiveConversation.Minting(generation = generation)
         sendSessionCreate(generation, cwd, setLoading)
     }
 
@@ -6315,7 +6873,8 @@ class ChatViewModel(
                     }.getOrNull()
                 }
             val label = draftDefaultModelLabel(info) ?: return@launch
-            if (generation != sessionGeneration || !draftSession || draftModelPick != null) return@launch
+            val currentDraft = conversation as? ActiveConversation.Draft ?: return@launch
+            if (generation != sessionGeneration || currentDraft.settings.modelPick != null) return@launch
             _uiState.update { if (it.currentSessionModel == null) it.copy(currentSessionModel = label) else it }
         }
     }
@@ -6326,13 +6885,9 @@ class ChatViewModel(
      */
     @androidx.annotation.VisibleForTesting
     internal fun mintDraftSession() {
-        if (!draftSession) return
-        draftSession = false
-        val settings = DraftSettings(draftModelPick, draftReasoning, draftFast)
-        mintInFlight = settings
-        draftModelPick = null
-        draftReasoning = null
-        draftFast = null
+        val draft = conversation as? ActiveConversation.Draft ?: return
+        val settings = draft.settings
+        conversation = ActiveConversation.Minting(generation = sessionGeneration, settings = settings)
         _uiState.update { it.copy(isDraftSession = false) }
         sendSessionCreate(
             sessionGeneration,
@@ -6564,18 +7119,24 @@ class ChatViewModel(
         modelName: String,
     ) = modelSwitchDelegate.togglePinModel(providerSlug, modelName)
 
+    private inline fun updateDraftSettings(transform: (DraftSettings) -> DraftSettings) {
+        val draft = conversation as? ActiveConversation.Draft ?: return
+        conversation = draft.copy(settings = transform(draft.settings))
+    }
+
     fun sendSlashModel(
         provider: String,
         model: String,
     ) {
-        if (!draftSession) {
+        val draft = conversation as? ActiveConversation.Draft
+        if (draft == null) {
             modelSwitchDelegate.sendSlashModel(provider, model)
             return
         }
         // Draft: there is no session yet, so session.create sets the model (model and provider)
         // instead of a separate switch. A pick alone never creates an empty session.
-        val labelBeforePick = draftModelPick?.labelBeforePick ?: _uiState.value.currentSessionModel
-        draftModelPick = DraftModelPick(provider, model, labelBeforePick)
+        val labelBeforePick = draft.settings.modelPick?.labelBeforePick ?: _uiState.value.currentSessionModel
+        updateDraftSettings { it.copy(modelPick = DraftModelPick(provider, model, labelBeforePick)) }
         _uiState.update {
             it.copy(
                 showModelPicker = false,
@@ -6593,28 +7154,30 @@ class ChatViewModel(
     private fun dropUnsupportedDraftSettings() {
         modelSwitchDelegate.syncCurrentModelCapabilities()
         val caps = _uiState.value.currentModelCapabilities ?: return
-        if (caps.fast != true && draftFast != null) {
-            draftFast = null
+        val settings = (conversation as? ActiveConversation.Draft)?.settings ?: return
+        if (caps.fast != true && settings.fast != null) {
+            updateDraftSettings { it.copy(fast = null) }
             _uiState.update { it.copy(fastMode = false) }
         }
-        val level = draftReasoning
+        val level = settings.reasoning
         if (level != null &&
             (caps.reasoningSupport == false || (level == "none" && caps.can_disable_reasoning == false))
         ) {
-            draftReasoning = null
+            updateDraftSettings { it.copy(reasoning = null) }
             _uiState.update { it.copy(reasoningLevel = null, reasoningWireLevel = null) }
         }
     }
 
     fun resetSessionModel() {
-        if (!draftSession) {
+        val draft = conversation as? ActiveConversation.Draft
+        if (draft == null) {
             modelSwitchDelegate.resetSessionModel()
             return
         }
         // Draft: there is no session to reset. Forget the staged pick and show the model the
         // draft had before it. No request is sent.
-        val pick = draftModelPick ?: return
-        draftModelPick = null
+        val pick = draft.settings.modelPick ?: return
+        updateDraftSettings { it.copy(modelPick = null) }
         _uiState.update { it.copy(currentSessionModel = pick.labelBeforePick) }
         dropUnsupportedDraftSettings()
     }
@@ -6635,7 +7198,7 @@ class ChatViewModel(
         // Apply the same capability checks as for an existing session.
         if (caps?.reasoningSupport == false) return
         if (level == "none" && caps?.can_disable_reasoning == false) return
-        draftReasoning = level
+        updateDraftSettings { it.copy(reasoning = level) }
         _uiState.update { it.copy(reasoningLevel = level, reasoningWireLevel = null) }
     }
 
@@ -6648,7 +7211,7 @@ class ChatViewModel(
         // Like an existing session: only models that support fast mode can use it.
         if (state.currentModelCapabilities?.fast != true) return
         val target = !state.fastMode
-        draftFast = target
+        updateDraftSettings { it.copy(fast = target) }
         _uiState.update { it.copy(fastMode = target) }
     }
 
@@ -6919,12 +7482,6 @@ class ChatViewModel(
             return
         }
 
-        // The id came from the gateway's own session list / picker — its row
-        // is expected to exist, so resume it optimistically on reconnect even
-        // before the REST page confirms (a transient 500 must not strand the
-        // user on an un-resumable session). Only VM-created (never prompted)
-        // sessions stay unconfirmed: see createNewSession.
-        sessionHasServerPresence = true
         sessionGoneRecoveryInFlight = false
         pendingGoneSessionNotice = false
         val title =
@@ -6933,6 +7490,19 @@ class ChatViewModel(
                 ?.title
                 .orEmpty()
         val generation = resetSessionState(sessionId, title, isLoading = true, isReadOnlyTranscript = readOnly)
+        // The id came from the gateway's own session list / picker — its row
+        // is expected to exist, so resume it optimistically on reconnect even
+        // before the REST page confirms (a transient 500 must not strand the
+        // user on an un-resumable session). Only VM-created (never prompted)
+        // sessions stay unconfirmed: see createNewSession.
+        conversation =
+            ActiveConversation.Bound(
+                generation = generation,
+                storageId = sessionId,
+                runtimeId = null,
+                persistence = SessionPersistence.CONFIRMED,
+                readOnly = readOnly,
+            )
         AuthManager.setLastOpenedSessionId(sessionId)
         viewModelScope.launch {
             // Warm-cache fast-path (desktop parity): paint the cached Room
@@ -7290,7 +7860,7 @@ class ChatViewModel(
                             loadedMessageOffset = if (useLatest) serverOffset + raw.size else serverOffset
                             serverHasOlder = raw.isNotEmpty() &&
                                 if (useLatest) raw.size >= MESSAGE_PAGE_SIZE else serverOffset > 0
-                            sessionHasServerPresence = true
+                            markSessionServerPresence()
                             publishHistoryAvailability()
                             hydratedGeneration = generation
                             Log.i(
@@ -7531,7 +8101,20 @@ class ChatViewModel(
         title: String,
         isLoading: Boolean,
         isReadOnlyTranscript: Boolean = false,
+        preserveDetachedMint: Boolean = true,
     ): Long {
+        val previousGeneration = sessionGeneration
+        val departingPrompt = pendingInitialPrompt
+        if (preserveDetachedMint &&
+            conversation is ActiveConversation.Minting &&
+            departingPrompt != null
+        ) {
+            detachedMintsByGeneration[previousGeneration] =
+                DetachedMint(
+                    scope = sendScope(),
+                    prompt = departingPrompt,
+                )
+        }
         val generation = ++sessionGeneration
         replyPauseJob?.cancel()
         replyPauseJob = null
@@ -7541,6 +8124,7 @@ class ChatViewModel(
         queueDrainJob?.cancel()
         queueDrainJob = null
         connectionOperationDelegate.reset()
+        subagentsDelegate.closeSubagentTranscript()
         mainTurnBusy = false
         lastMainCompletionAt = 0L
         cancelResumeRetry()
@@ -7556,17 +8140,12 @@ class ChatViewModel(
         modelSwitchDelegate.reset()
         resumedGeneration = -1L
         hydratedGeneration = -1L
-        runtimeSessionId = null
         catalogCwd = null
         pendingInitialPrompt = null
         pendingNewConversationSend = null
-        // A reset always ends the draft. createNewSession opens a new draft when it needs one.
-        draftSession = false
+        // A reset always ends the previous conversation; callers immediately bind Draft/Minting/Bound as needed.
+        conversation = ActiveConversation.Unbound(generation = generation)
         afterDraftMintActions.clear()
-        draftModelPick = null
-        draftReasoning = null
-        draftFast = null
-        mintInFlight = null
         ActiveSessionHolder.clear()
         cacheJob?.cancel()
         hydrationJob?.cancel()
@@ -7798,7 +8377,7 @@ class ChatViewModel(
         val current = _uiState.value.currentSessionId
         if (event.storedSessionId != null && current != null && event.storedSessionId != current) return
         mainTurnBusy = false
-        runtimeSessionId = null
+        clearBoundRuntimeId(sessionGeneration)
         ActiveSessionHolder.clear()
         resumedGeneration = -1L
         hydratedGeneration = -1L
