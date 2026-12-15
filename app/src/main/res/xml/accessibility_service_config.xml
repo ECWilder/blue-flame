@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Configuration for the screen reader.
+
+    canRetrieveWindowContent is the permission that actually matters: without it the service cannot
+    see any node tree at all. The event type below is the narrowest one the platform will accept —
+    the service ignores every event it receives and only reads when the assistant session asks for a
+    snapshot. No flags beyond interactive windows are requested, so nothing here grants more than a
+    one-shot read of what is on screen when the gesture fires.
+-->
+<accessibility-service
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows"
+    android:canRetrieveWindowContent="true"
+    android:notificationTimeout="100" />

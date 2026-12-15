@@ -105,7 +105,11 @@ class AssistantSession(
         Runnable {
             val reason = waitingReason ?: "no screen captured within ${NO_DATA_TIMEOUT_MS}ms"
             Log.i(TAG, "attempt ending without data: $reason")
-            stageDiagnosticOnce(reason)
+            // Before declaring failure, try the other door: the assist API hands us nothing on this
+            // device, so read the screen ourselves. Staging happens there when it succeeds.
+            if (!captureFromScreenReader()) {
+                stageDiagnosticOnce(reason)
+            }
             // The app must still open when no screen data ever arrives, or the gesture would look
             // broken rather than capture-less.
             launchHermes()
@@ -258,6 +262,28 @@ class AssistantSession(
             Log.e(TAG, "capture failed via $source", t)
             stageDiagnosticOnce("$source: threw ${t::class.simpleName}")
         }
+    }
+
+    /**
+     * Last resort: read the screen through the accessibility service.
+     *
+     * Returns true when text was staged, in which case the attempt is a success and nothing is
+     * reported as a failure. Returns false — quietly, with a log line — when the service is not
+     * enabled or the screen holds nothing readable.
+     */
+    private fun captureFromScreenReader(): Boolean {
+        if (!ScreenReaderService.isEnabled()) {
+            CaptureReporter.report(context, "screen reader not enabled; nothing to read")
+            return false
+        }
+        val text = ScreenReaderService.snapshotOrNull() ?: return false
+        if (text.isBlank()) return false
+        val block = AssistTextExtractor.asPromptBlock(screenText = text, sourcePackage = null)
+        if (block.isBlank()) return false
+        ShareInbox.offer(IncomingShare(text = block))
+        Log.i(TAG, "screen reader staged ${block.length} chars for the composer")
+        CaptureReporter.report(context, "screen reader staged ${block.length} chars")
+        return true
     }
 
     override fun onAssistStructureFailure(failure: Throwable) {

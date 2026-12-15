@@ -24,7 +24,7 @@ private const val NOTIFICATION_ID = 7301
  * `1.0-dev-dev` version string for every build. Without a stamp, "the new code did not run" and "the
  * message did not appear" are indistinguishable. Bump on every change to these diagnostics.
  */
-internal const val BUILD_TAG = "b6"
+internal const val BUILD_TAG = "b7"
 
 /**
  * Says out loud what the assistant capture actually did, on the device itself.

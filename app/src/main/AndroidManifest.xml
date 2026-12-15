@@ -149,6 +149,24 @@
             android:permission="android.permission.BIND_RECOGNITION_SERVICE"
             android:exported="true" />
 
+        <!--
+            Reads the screen when the assist API refuses to. Off until the user enables it in
+            Settings → Accessibility, and narrow by construction: no events are acted on, one
+            snapshot per invocation, password subtrees skipped.
+        -->
+        <service
+            android:name=".assistant.ScreenReaderService"
+            android:exported="true"
+            android:label="Hermes Dev screen reader"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
         <service
             android:name=".notification.ChatNotificationService"
             android:foregroundServiceType="remoteMessaging"
