@@ -59,7 +59,7 @@ class AssistantSession(
     private val finishWithoutData =
         Runnable {
             Log.i(TAG, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms; finishing session")
-            CaptureReporter.report(context, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms")
+            CaptureReporter.reportAndStage(context, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms")
             // The app must still open when no screen data ever arrives, or the gesture would look
             // broken rather than capture-less.
             launchHermes()
@@ -98,7 +98,7 @@ class AssistantSession(
             //  - the launch is held until the data arrives, so the structure is collected while HER
             //    screen is still the top activity rather than our own.
             requestedData = true
-            CaptureReporter.report(context, "gesture requested no screen data; asking for it")
+            CaptureReporter.reportAndStage(context, "gesture requested no screen data; asking for it")
             main.post { show(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST) }
             main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
             return
@@ -125,7 +125,7 @@ class AssistantSession(
         // capture that ran and found nothing.
         if (!state.isFocused) {
             Log.i(TAG, "assist state not focused (index=${state.index} of ${state.count}); ignoring")
-            CaptureReporter.report(
+            CaptureReporter.reportAndStage(
                 context,
                 "state not focused (index=${state.index} of ${state.count})",
             )
@@ -137,7 +137,7 @@ class AssistantSession(
 
     override fun onAssistStructureFailure(failure: Throwable) {
         Log.e(TAG, "assist structure transfer failed", failure)
-        CaptureReporter.report(context, "structure transfer failed: ${failure::class.simpleName}")
+        CaptureReporter.reportAndStage(context, "structure transfer failed: ${failure::class.simpleName}")
     }
 
     /**
@@ -160,7 +160,7 @@ class AssistantSession(
                 "capture via $source: gotStructure=${structure != null} windows=$windows chars=${text.length}",
             )
             if (text.isBlank()) {
-                CaptureReporter.report(
+                CaptureReporter.reportAndStage(
                     context,
                     "$source: got=${structure != null} windows=$windows, no text",
                 )
@@ -172,7 +172,7 @@ class AssistantSession(
                     sourcePackage = structure?.activityComponent?.packageName,
                 )
             if (block.isBlank()) {
-                CaptureReporter.report(context, "$source: block came out blank ($windows windows)")
+                CaptureReporter.reportAndStage(context, "$source: block came out blank ($windows windows)")
                 return
             }
             ShareInbox.offer(IncomingShare(text = block))
@@ -186,7 +186,7 @@ class AssistantSession(
             // Never let a capture failure take the session down with it. Swallowed, but loudly:
             // this path's only previous failure mode was silence.
             Log.e(TAG, "capture failed via $source", t)
-            CaptureReporter.report(context, "$source: threw ${t::class.simpleName}")
+            CaptureReporter.reportAndStage(context, "$source: threw ${t::class.simpleName}")
         }
     }
 

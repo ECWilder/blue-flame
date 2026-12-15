@@ -8,11 +8,23 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.m57.hermescontrol.R
+import com.m57.hermescontrol.share.IncomingShare
+import com.m57.hermescontrol.share.ShareInbox
 
 private const val TAG = "HermesAssistant"
 private const val CHANNEL_ID = "hermes_capture_diag"
 private const val CHANNEL_NAME = "Assistant capture diagnostics"
 private const val NOTIFICATION_ID = 7301
+
+/**
+ * Stamped into every report so one glance names the build it came from.
+ *
+ * This app cannot be identified any other way from the outside: debug APKs here are not reproducible
+ * and land on identical byte sizes across different commits, and the `.dev` flavour reports the same
+ * `1.0-dev-dev` version string for every build. Without a stamp, "the new code did not run" and "the
+ * message did not appear" are indistinguishable. Bump on every change to these diagnostics.
+ */
+internal const val BUILD_TAG = "b4"
 
 /**
  * Says out loud what the assistant capture actually did, on the device itself.
@@ -37,9 +49,32 @@ internal object CaptureReporter {
         context: Context,
         message: String,
     ) {
-        Log.i(TAG, "DIAG $message")
-        toast(context, message)
-        notification(context, message)
+        val stamped = "[$BUILD_TAG] $message"
+        Log.i(TAG, "DIAG $stamped")
+        toast(context, stamped)
+        notification(context, stamped)
+    }
+
+    /**
+     * A report that also parks itself in the composer, for the branches where the capture produced
+     * nothing to show.
+     *
+     * A toast lives three seconds and a notification tray keeps only the newest, so neither is
+     * something the owner can read back later. Text parked in the composer survives, can be
+     * screenshotted at leisure, and proves a second thing for free: that the composer's staging lane
+     * works at all. Only used when the capture yielded nothing, so the composer never carries
+     * diagnostic noise in place of a real capture.
+     */
+    fun reportAndStage(
+        context: Context,
+        message: String,
+    ) {
+        report(context, message)
+        try {
+            ShareInbox.offer(IncomingShare(text = "[assistant capture $BUILD_TAG] $message"))
+        } catch (t: Throwable) {
+            Log.e(TAG, "diag staging failed", t)
+        }
     }
 
     private fun toast(
