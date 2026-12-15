@@ -30,7 +30,10 @@ object AssistTextExtractor {
         return joinLines(lines, MAX_CHARS)
     }
 
-    private fun collect(node: AssistStructure.ViewNode, out: MutableList<String>) {
+    private fun collect(
+        node: AssistStructure.ViewNode,
+        out: MutableList<String>,
+    ) {
         // Drop the whole subtree, not just this node's text.
         if (isSensitive(node.autofillHints)) return
 
@@ -53,11 +56,13 @@ object AssistTextExtractor {
      * [View.AUTOFILL_HINT_PASSWORD] is a compile-time String constant, so this stays
      * callable from a plain JVM unit test with no Android framework on the classpath.
      */
-    fun isSensitive(hints: Array<String>?): Boolean =
-        hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true
+    fun isSensitive(hints: Array<String>?): Boolean = hints?.any { it == View.AUTOFILL_HINT_PASSWORD } == true
 
     /** Join lines, dropping blanks and consecutive duplicates, then cap at [maxChars]. */
-    fun joinLines(lines: List<String>, maxChars: Int = MAX_CHARS): String {
+    fun joinLines(
+        lines: List<String>,
+        maxChars: Int = MAX_CHARS,
+    ): String {
         val out = StringBuilder()
         var previous: String? = null
         for (raw in lines) {
