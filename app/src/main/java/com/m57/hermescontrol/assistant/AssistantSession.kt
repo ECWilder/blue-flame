@@ -18,7 +18,7 @@ import com.m57.hermescontrol.share.ShareInbox
 private const val TAG = "HermesAssistant"
 
 /** How long to wait for the assist callback before finishing the session anyway. */
-private const val NO_DATA_TIMEOUT_MS = 1_500L
+private const val NO_DATA_TIMEOUT_MS = 2_000L
 
 /**
  * Handles a single assistant invocation.
@@ -53,10 +53,16 @@ class AssistantSession(
     private val main = Handler(Looper.getMainLooper())
     private var launched = false
 
+    /** Guards against asking for assist data twice if the system echoes the request back. */
+    private var requestedData = false
+
     private val finishWithoutData =
         Runnable {
             Log.i(TAG, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms; finishing session")
             CaptureReporter.report(context, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms")
+            // The app must still open when no screen data ever arrives, or the gesture would look
+            // broken rather than capture-less.
+            launchHermes()
             finish()
         }
 
@@ -77,12 +83,27 @@ class AssistantSession(
         showFlags: Int,
     ) {
         super.onShow(args, showFlags)
-        // No structure on this callback by design, and Android delivers it AFTER this returns:
-        // finishing here would null the server-side session and every later assist callback would
-        // be dropped at `if (mSession == null) return;`. So launch and wait; the timeout covers the
-        // case where no callback ever arrives (assist disabled by policy, secure window).
         Log.i(TAG, "assistant session shown flags=$showFlags")
         CaptureReporter.report(context, "session shown, flags=$showFlags")
+        if (showFlags and VoiceInteractionSession.SHOW_WITH_ASSIST == 0 && !requestedData) {
+            // The gesture-started request asked for NO assist data, and the framework answers that
+            // by handing the session deliberate nulls: showLocked computes
+            // `assistDataRequestNeeded = fetchData || fetchScreenshot`, and when it is false it calls
+            // doHandleAssistWithoutData, which invokes onHandleAssist(taskId, token, null, null, null).
+            // So ask for the screen ourselves — the documented purpose of show(Bundle, int).
+            //
+            // Two details that matter:
+            //  - posted, not called inline, because onShow is running INSIDE the server's show path
+            //    and show() re-enters it;
+            //  - the launch is held until the data arrives, so the structure is collected while HER
+            //    screen is still the top activity rather than our own.
+            requestedData = true
+            CaptureReporter.report(context, "gesture requested no screen data; asking for it")
+            main.post { show(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST) }
+            main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
+            return
+        }
+        // Data is already on its way (or we asked for it): open the app and wait for the callback.
         launchHermes()
         main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
     }
