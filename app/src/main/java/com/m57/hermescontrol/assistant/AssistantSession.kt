@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import android.util.Log
 import androidx.annotation.RequiresApi
@@ -15,6 +17,9 @@ import com.m57.hermescontrol.share.ShareInbox
 
 private const val TAG = "HermesAssistant"
 
+/** How long to wait for the assist callback before finishing the session anyway. */
+private const val NO_DATA_TIMEOUT_MS = 1_500L
+
 /**
  * Handles a single assistant invocation.
  *
@@ -23,11 +28,14 @@ private const val TAG = "HermesAssistant"
  * the invoked-from view hierarchy as an [AssistStructure], and this app used to receive it and
  * drop it on the floor.
  *
- * [onShow] fires for every invocation but never carries the assist data; only the two
- * `onHandleAssist` overloads do. Both still route to the same guarded launch so the app opens
- * exactly once per session. The deprecated 3-arg callback is kept so the launch works on every
- * supported API level (the framework's [AssistState] default forwards to it below API 29) — and it
- * is the only one carrying the structure on those levels, so both overloads capture.
+ * Ordering matters here and is not obvious. The framework calls `show()` before it hands over assist
+ * data (`VoiceInteractionSessionConnection.showLocked` → `mSession.show(...)` →
+ * `processPendingAssistData()`, with later arrivals through `onAssistDataReceivedLocked`), and
+ * finishing inside [onShow] nulls the server-side session, after which every assist callback is
+ * dropped at `if (mSession == null) return;`. So [onShow] launches the app and waits: the capture
+ * happens in the callbacks that actually carry the structure, and a short timeout covers the case
+ * where none ever arrives. The deprecated 3-arg `onHandleAssist` is kept so the launch works on
+ * every supported API level (the framework's [AssistState] default forwards to it below API 29).
  *
  * The capture is parked in [ShareInbox] rather than sent, reusing the existing #1601 lane: the
  * text lands in the composer once the chat is connected, and nothing staged is ever auto-sent.
@@ -42,17 +50,39 @@ private const val TAG = "HermesAssistant"
 class AssistantSession(
     context: Context,
 ) : VoiceInteractionSession(context) {
-    private var launchHandled = false
+    private val main = Handler(Looper.getMainLooper())
+    private var launched = false
+
+    private val finishWithoutData =
+        Runnable {
+            Log.i(TAG, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms; finishing session")
+            finish()
+        }
+
+    override fun onPrepareShow(
+        args: Bundle?,
+        showFlags: Int,
+    ) {
+        super.onPrepareShow(args, showFlags)
+        // The pair here is (this session, the app activity it launches), so a session window would
+        // only flash an empty focus-stealing layer over the app for the round trip. The documented
+        // place for this is onPrepareShow; unlike hide() it does not cancel the assist request that
+        // the capture is waiting on.
+        setUiEnabled(false)
+    }
 
     override fun onShow(
         args: Bundle?,
         showFlags: Int,
     ) {
         super.onShow(args, showFlags)
-        // No structure on this callback by design; onHandleAssist carries it. Logged because if
-        // that callback never arrives, this line is the only evidence that the session ran at all.
-        Log.i(TAG, "assistant session shown")
-        launchHermesAndFinish()
+        // No structure on this callback by design, and Android delivers it AFTER this returns:
+        // finishing here would null the server-side session and every later assist callback would
+        // be dropped at `if (mSession == null) return;`. So launch and wait; the timeout covers the
+        // case where no callback ever arrives (assist disabled by policy, secure window).
+        Log.i(TAG, "assistant session shown flags=$showFlags")
+        launchHermes()
+        main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -67,8 +97,19 @@ class AssistantSession(
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onHandleAssist(state: AssistState) {
+        // Delivered once per activity on Q+, focused one first; a secondary window is not the screen
+        // the user was looking at. Logged because a silent skip here would look identical to a
+        // capture that ran and found nothing.
+        if (!state.isFocused) {
+            Log.i(TAG, "assist state not focused (index=${state.index} of ${state.count}); ignoring")
+            return
+        }
         captureScreen(state.assistStructure, "onHandleAssist(AssistState)")
         launchHermesAndFinish()
+    }
+
+    override fun onAssistStructureFailure(failure: Throwable) {
+        Log.e(TAG, "assist structure transfer failed", failure)
     }
 
     /**
@@ -106,15 +147,19 @@ class AssistantSession(
         }
     }
 
-    private fun launchHermesAndFinish() {
-        if (launchHandled) return
-        launchHandled = true
+    private fun launchHermes() {
+        if (launched) return
+        launched = true
 
         val intent =
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         context.startActivity(intent)
+    }
 
+    private fun launchHermesAndFinish() {
+        main.removeCallbacks(finishWithoutData)
+        launchHermes()
         finish()
     }
 }
