@@ -15,6 +15,30 @@ phone is running and what we have ready for it.
 
 ## Built and available (not yet installed)
 
+### Baseline rebuild — 2026-12-15 (build-path check for the assistant-role work, no code change)
+
+- **Purpose:** Phase 0 of `~/.hermes/plans/2026-12-15_005200-hermes-mobile-assistant-role.md`
+  — prove the build path is still green *before* any assistant code depends on it.
+- **Built from:** unchanged `main` at `44bd6a49` (identical tree to the v5.1.1 build below).
+- **Build:** GitHub Actions run `49593739217`, `Fork Debug Build`, conclusion `success`
+  (~6 min end to end), in the build mirror `Septa-Serpenta-Seraph/hermes-mobile-build`.
+- **APK:** `app-debug.apk`, 49,644,138 bytes, sha256
+  `1437c0d7ce37428606729b29f17efb296a4a3cf71557ddb6836c385f074c29f3`, 381 entries,
+  21 DEX files, v2/v3 signing block present.
+- **Same size, different digest** from the 2026-12-14 build of the same commit
+  (`47dd67ce…`). Android debug builds are not reproducible; compare digest and
+  content, never byte size alone.
+- **DEX probes:** all four assistant classes present —
+  `assistant/AssistantService`, `assistant/AssistantSessionService`,
+  `assistant/AssistantSession`, `assistant/AssistantRecognitionService`. This is the
+  binary the assistant-role work will change.
+- **Local build path stays closed:** no `java` on the VM, and `/mnt/data/android-sdk`
+  contains only `platform-tools` (no `platforms/`, no `build-tools/`). Installing a
+  JDK or the SDK needs sudo, which the daemon cannot supply unattended. Every build
+  therefore goes through the mirror — ~6 min per iteration, and a local branch change
+  only reaches it via a push, so compile-checking new code requires a window where
+  Adora is present.
+
 ### v5.1.1 fork debug — current, built 2026-12-14 (release publish pending)
 
 - **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
