@@ -17,6 +17,17 @@ import com.m57.hermescontrol.share.ShareInbox
 
 private const val TAG = "HermesAssistant"
 
+/**
+ * `SHOW_WITH_ASSIST_STRUCTURE_SCREEN_CONTENT`, value 256.
+ *
+ * Added after this app's compile SDK, so it is a literal rather than a named constant. Recent Android
+ * splits "start a session for the assist gesture" from "include what is on screen in the structure":
+ * `SHOW_WITH_ASSIST` alone is accepted and delivers an EMPTY band, which is exactly what the device
+ * log shows (`onHandleAssist: empty band, still waiting for the screen`). The documented requirement
+ * is that this flag rides alongside `SHOW_WITH_ASSIST`.
+ */
+private const val SHOW_WITH_ASSIST_SCREEN_CONTENT = 256
+
 /** How long to wait for the assist callback before finishing the session anyway. */
 private const val NO_DATA_TIMEOUT_MS = 2_000L
 
@@ -138,7 +149,12 @@ class AssistantSession(
             markScreenRequested()
             waitingReason = "asked for the screen, still waiting"
             CaptureReporter.report(context, "gesture requested no screen data; asking for it")
-            main.post { show(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST) }
+            main.post {
+                show(
+                    Bundle(),
+                    VoiceInteractionSession.SHOW_WITH_ASSIST or SHOW_WITH_ASSIST_SCREEN_CONTENT,
+                )
+            }
             armTimeout()
             return
         }

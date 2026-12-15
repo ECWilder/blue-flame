@@ -24,7 +24,7 @@ private const val NOTIFICATION_ID = 7301
  * `1.0-dev-dev` version string for every build. Without a stamp, "the new code did not run" and "the
  * message did not appear" are indistinguishable. Bump on every change to these diagnostics.
  */
-internal const val BUILD_TAG = "b5"
+internal const val BUILD_TAG = "b6"
 
 /**
  * Says out loud what the assistant capture actually did, on the device itself.
@@ -51,8 +51,9 @@ internal object CaptureReporter {
     ) {
         val stamped = "[$BUILD_TAG] $message"
         Log.i(TAG, "DIAG $stamped")
-        toast(context, stamped)
-        notification(context, stamped)
+        // No toast, no notification: the log is the channel now that adb works, and a half-dozen
+        // toasts per press reads as spam. One staged line still goes to the composer from
+        // reportAndStage, which is where it is useful to the person holding the phone.
     }
 
     /**
