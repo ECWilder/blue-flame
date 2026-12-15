@@ -4,16 +4,53 @@ Track exactly which build is on the device and which is built-and-available.
 Update this whenever a new build is sideloaded, so we always know what the
 phone is running and what we have ready for it.
 
-## Currently installed on the device
+## Currently installed on the device (re-verified over adb 2026-12-15 12:44 MST)
 
-- **Version:** 3.7.1 (upstream F-Droid release)
-- **Package:** `com.m57.hermescontrol` (production, no `.dev` suffix)
-- **Source:** maker's F-Droid channel (`Hy4ri/hermes-mobile`)
-- **Installed:** on or before 2026-11-29
-- **Note:** the device has NOT been switched to a fork build yet. This section
-  changes only when a fork APK is actually sideloaded.
+Two packages, side by side.
+
+- **`com.m57.hermescontrol` — versionName `5.1.1`** (production, no `.dev` suffix).
+  Source: maker's F-Droid channel; `lastUpdateTime 2026-12-14 09:41:59`. **This entry
+  previously claimed 3.7.1 and was stale** — the F-Droid app auto-updates, so the tracker
+  lagged what the phone actually runs. Verified over adb today. It is the package holding
+  the Android ASSISTANT role (`settings get secure assistant` →
+  `com.m57.hermescontrol/.assistant.AssistantService`).
+- **`com.m57.hermescontrol.dev` — versionName `1.0-dev-dev`**, our fork debug build,
+  `lastUpdateTime 2026-12-15 12:44:06`, installed by adb over the previous `.dev` build.
+  Installs alongside production; does not overwrite it.
+- **Note:** the device has still NOT been switched to a fork build as its *daily driver*.
+  The `.dev` package is present for testing the assistant work; production stays the
+  F-Droid release until Adora says otherwise.
 
 ## Built and available (not yet installed)
+
+### Assistant screen-capture — 2026-12-15 (BUILT, DEX-VERIFIED, INSTALLED as `.dev`)
+
+- **What it adds:** the invoked-from screen now travels with the question. Android hands an
+  assistant the view hierarchy as an `AssistStructure`; `AssistantSession` used to receive it
+  and drop it. `AssistTextExtractor` walks the node tree, caps the text at 4 000 chars, and
+  skips any node carrying the password autofill hint together with its whole subtree rather
+  than trusting the platform to redact it. The captured block is parked in the existing
+  `ShareInbox` (#1601) lane, so it lands in the composer and is never auto-sent.
+- **Built from:** `main` at `2770b7db`.
+- **Build:** run `49629843001`, `Fork Debug Build`, conclusion `success`, mirror
+  `Septa-Serpenta-Seraph/hermes-mobile-build`.
+- **First attempt, run `49628636926`: FAILED to compile**, one error —
+  `AssistantSession.kt:59:29 Unresolved reference 'structure' on receiver of type
+  'VoiceInteractionSession.AssistState'`. The getter is `getAssistStructure()`. Fixed in
+  `2770b7db`. Kept in this record because the compile failure is the useful half.
+- **APK:** `app-debug.apk`, 49,644,138 bytes, sha256 starts `2d50ee3e4265f88e…`, 381 entries,
+  21 DEX files.
+- **DEX probes:** `AssistTextExtractor` **and** `asPromptBlock` both present in
+  `classes16.dex` — the feature is in *this* binary, not merely in the tree.
+- **Installed:** yes. `adb install -r` at 2026-12-15 12:44:06; `versionName=1.0-dev-dev` read
+  back from the device.
+- **Two things still open.** (1) The unit test file has never been compiled:
+  `fork-debug-build.yml` runs `:app:assembleDebug` only, which does not compile the unit-test
+  source set. The mirror's other workflow (`android.yml`) runs `./gradlew test`, so a test
+  verdict is available and has not been dispatched yet. (2) The `.dev` package needs a
+  signed-in profile (server URL `http://127.0.0.1:9119/` plus the dashboard password) before
+  it can show a composer — that login is Adora's to give, not ours.
+
 
 ### Baseline rebuild — 2026-12-15 (build-path check for the assistant-role work, no code change)
 
