@@ -56,6 +56,7 @@ class AssistantSession(
     private val finishWithoutData =
         Runnable {
             Log.i(TAG, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms; finishing session")
+            CaptureReporter.report(context, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms")
             finish()
         }
 
@@ -81,6 +82,7 @@ class AssistantSession(
         // be dropped at `if (mSession == null) return;`. So launch and wait; the timeout covers the
         // case where no callback ever arrives (assist disabled by policy, secure window).
         Log.i(TAG, "assistant session shown flags=$showFlags")
+        CaptureReporter.report(context, "session shown, flags=$showFlags")
         launchHermes()
         main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
     }
@@ -102,6 +104,10 @@ class AssistantSession(
         // capture that ran and found nothing.
         if (!state.isFocused) {
             Log.i(TAG, "assist state not focused (index=${state.index} of ${state.count}); ignoring")
+            CaptureReporter.report(
+                context,
+                "state not focused (index=${state.index} of ${state.count})",
+            )
             return
         }
         captureScreen(state.assistStructure, "onHandleAssist(AssistState)")
@@ -110,6 +116,7 @@ class AssistantSession(
 
     override fun onAssistStructureFailure(failure: Throwable) {
         Log.e(TAG, "assist structure transfer failed", failure)
+        CaptureReporter.report(context, "structure transfer failed: ${failure::class.simpleName}")
     }
 
     /**
@@ -131,19 +138,34 @@ class AssistantSession(
                 TAG,
                 "capture via $source: gotStructure=${structure != null} windows=$windows chars=${text.length}",
             )
-            if (text.isBlank()) return
+            if (text.isBlank()) {
+                CaptureReporter.report(
+                    context,
+                    "$source: got=${structure != null} windows=$windows, no text",
+                )
+                return
+            }
             val block =
                 AssistTextExtractor.asPromptBlock(
                     screenText = text,
                     sourcePackage = structure?.activityComponent?.packageName,
                 )
-            if (block.isBlank()) return
+            if (block.isBlank()) {
+                CaptureReporter.report(context, "$source: block came out blank ($windows windows)")
+                return
+            }
             ShareInbox.offer(IncomingShare(text = block))
             Log.i(TAG, "capture staged ${block.length} chars for the composer")
+            // Deliberately counts only, never the text: a notification sits on the lock screen.
+            CaptureReporter.report(
+                context,
+                "$source: staged ${block.length} chars from $windows windows",
+            )
         } catch (t: Throwable) {
             // Never let a capture failure take the session down with it. Swallowed, but loudly:
             // this path's only previous failure mode was silence.
             Log.e(TAG, "capture failed via $source", t)
+            CaptureReporter.report(context, "$source: threw ${t::class.simpleName}")
         }
     }
 
