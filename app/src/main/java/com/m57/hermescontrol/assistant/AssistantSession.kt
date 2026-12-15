@@ -56,7 +56,7 @@ class AssistantSession(
 
     @RequiresApi(Build.VERSION_CODES.Q)
     override fun onHandleAssist(state: AssistState) {
-        captureScreen(state.structure)
+        captureScreen(state.assistStructure)
         launchHermesAndFinish()
     }
 
