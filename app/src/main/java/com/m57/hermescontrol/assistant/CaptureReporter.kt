@@ -72,14 +72,15 @@ internal object CaptureReporter {
                     },
                 )
             }
-            val notification =
-                NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_notification)
-                    .setContentTitle("Assistant capture")
-                    .setContentText(message)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(message))
-                    .setAutoCancel(true)
-                    .build()
+            // Built in statements rather than as one fluent chain: standard:chain-method-continuation
+            // rejects the fluent form here, and the result is identical at runtime.
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            builder.setSmallIcon(R.drawable.ic_notification)
+            builder.setContentTitle("Assistant capture")
+            builder.setContentText(message)
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            builder.setAutoCancel(true)
+            val notification = builder.build()
             manager.notify(NOTIFICATION_ID, notification)
         } catch (t: Throwable) {
             Log.e(TAG, "diag notification failed", t)
