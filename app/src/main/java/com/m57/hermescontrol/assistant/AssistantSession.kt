@@ -28,14 +28,22 @@ private const val NO_DATA_TIMEOUT_MS = 2_000L
  * the invoked-from view hierarchy as an [AssistStructure], and this app used to receive it and
  * drop it on the floor.
  *
- * Ordering matters here and is not obvious. The framework calls `show()` before it hands over assist
- * data (`VoiceInteractionSessionConnection.showLocked` → `mSession.show(...)` →
- * `processPendingAssistData()`, with later arrivals through `onAssistDataReceivedLocked`), and
- * finishing inside [onShow] nulls the server-side session, after which every assist callback is
- * dropped at `if (mSession == null) return;`. So [onShow] launches the app and waits: the capture
- * happens in the callbacks that actually carry the structure, and a short timeout covers the case
- * where none ever arrives. The deprecated 3-arg `onHandleAssist` is kept so the launch works on
- * every supported API level (the framework's [AssistState] default forwards to it below API 29).
+ * Ordering matters here and is not obvious, and there are two separate traps:
+ *
+ * 1. The framework calls `show()` before it hands over assist data
+ *    (`VoiceInteractionSessionConnection.showLocked` → `mSession.show(...)` →
+ *    `processPendingAssistData()`, with later arrivals through `onAssistDataReceivedLocked`), and
+ *    finishing inside [onShow] nulls the server-side session, after which every assist callback is
+ *    dropped at `if (mSession == null) return;`. So the capture happens in the callbacks that
+ *    actually carry the structure, and a short timeout covers the case where none ever arrives.
+ *
+ * 2. A gesture whose show request carried no `SHOW_WITH_ASSIST` makes the platform fire a *null*
+ *    assist callback for that first show (`doHandleAssistWithoutData`). Asking for the data
+ *    ourselves — `show(Bundle, SHOW_WITH_ASSIST)`, the documented purpose of that method — does not
+ *    cancel that already-queued null; it arrives first, while the real structure is still one
+ *    process round trip away. Treating it as a failure and finishing there wins the race and the
+ *    real structure is dropped on a dead session. So a null band while we are the ones who asked
+ *    means "keep waiting", and only the timeout ends an attempt nobody answers.
  *
  * The capture is parked in [ShareInbox] rather than sent, reusing the existing #1601 lane: the
  * text lands in the composer once the chat is connected, and nothing staged is ever auto-sent.
@@ -53,13 +61,40 @@ class AssistantSession(
     private val main = Handler(Looper.getMainLooper())
     private var launched = false
 
-    /** Guards against asking for assist data twice if the system echoes the request back. */
+    /** True once this attempt has asked the platform for the screen; drives the null-band rule. */
     private var requestedData = false
+
+    companion object {
+        /**
+         * When the last self-request was made, process-wide.
+         *
+         * This must NOT be per-instance. The framework creates a NEW session for the `show()` issued
+         * below, so an instance field resets on every lap and the request re-arms forever: one press
+         * measured **865 sessions in a burst**, each firing every diagnostic channel at the owner.
+         * A wall-clock debounce survives session recreation and a rapid double-trigger.
+         */
+        private var screenRequestedAtMs = 0L
+        private const val SCREEN_REQUEST_DEBOUNCE_MS = 15_000L
+
+        private fun canRequestScreen(): Boolean =
+            System.currentTimeMillis() - screenRequestedAtMs > SCREEN_REQUEST_DEBOUNCE_MS
+
+        private fun markScreenRequested() {
+            screenRequestedAtMs = System.currentTimeMillis()
+        }
+    }
+
+    /** Why the attempt has produced nothing so far; staged once if it ends that way. */
+    private var waitingReason: String? = null
+
+    /** A "nothing captured" note is parked in the composer at most once per invocation. */
+    private var stagedDiagnostic = false
 
     private val finishWithoutData =
         Runnable {
-            Log.i(TAG, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms; finishing session")
-            CaptureReporter.reportAndStage(context, "no assist callback within ${NO_DATA_TIMEOUT_MS}ms")
+            val reason = waitingReason ?: "no screen captured within ${NO_DATA_TIMEOUT_MS}ms"
+            Log.i(TAG, "attempt ending without data: $reason")
+            stageDiagnosticOnce(reason)
             // The app must still open when no screen data ever arrives, or the gesture would look
             // broken rather than capture-less.
             launchHermes()
@@ -85,7 +120,7 @@ class AssistantSession(
         super.onShow(args, showFlags)
         Log.i(TAG, "assistant session shown flags=$showFlags")
         CaptureReporter.report(context, "session shown, flags=$showFlags")
-        if (showFlags and VoiceInteractionSession.SHOW_WITH_ASSIST == 0 && !requestedData) {
+        if (showFlags and VoiceInteractionSession.SHOW_WITH_ASSIST == 0 && canRequestScreen()) {
             // The gesture-started request asked for NO assist data, and the framework answers that
             // by handing the session deliberate nulls: showLocked computes
             // `assistDataRequestNeeded = fetchData || fetchScreenshot`, and when it is false it calls
@@ -96,15 +131,24 @@ class AssistantSession(
             //  - posted, not called inline, because onShow is running INSIDE the server's show path
             //    and show() re-enters it;
             //  - the launch is held until the data arrives, so the structure is collected while HER
-            //    screen is still the top activity rather than our own.
+            //    screen is still the top activity rather than our own. The request is dispatched with
+            //    `checkActivityIsTop` for the focused activity, so launching first would have it
+            //    refused.
             requestedData = true
-            CaptureReporter.reportAndStage(context, "gesture requested no screen data; asking for it")
+            markScreenRequested()
+            waitingReason = "asked for the screen, still waiting"
+            CaptureReporter.report(context, "gesture requested no screen data; asking for it")
             main.post { show(Bundle(), VoiceInteractionSession.SHOW_WITH_ASSIST) }
-            main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
+            armTimeout()
             return
         }
         // Data is already on its way (or we asked for it): open the app and wait for the callback.
         launchHermes()
+        armTimeout()
+    }
+
+    private fun armTimeout() {
+        main.removeCallbacks(finishWithoutData)
         main.postDelayed(finishWithoutData, NO_DATA_TIMEOUT_MS)
     }
 
@@ -114,8 +158,7 @@ class AssistantSession(
         structure: AssistStructure?,
         content: AssistContent?,
     ) {
-        captureScreen(structure, "onHandleAssist(3-arg)")
-        launchHermesAndFinish()
+        handleAssist(structure, "onHandleAssist(3-arg)")
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -124,28 +167,41 @@ class AssistantSession(
         // the user was looking at. Logged because a silent skip here would look identical to a
         // capture that ran and found nothing.
         if (!state.isFocused) {
-            Log.i(TAG, "assist state not focused (index=${state.index} of ${state.count}); ignoring")
-            CaptureReporter.reportAndStage(
-                context,
-                "state not focused (index=${state.index} of ${state.count})",
-            )
+            waitingReason = "state not focused (index=${state.index} of ${state.count})"
+            Log.i(TAG, waitingReason!!)
+            CaptureReporter.report(context, waitingReason!!)
             return
         }
-        captureScreen(state.assistStructure, "onHandleAssist(AssistState)")
-        launchHermesAndFinish()
+        handleAssist(state.assistStructure, "onHandleAssist(AssistState)")
     }
 
-    override fun onAssistStructureFailure(failure: Throwable) {
-        Log.e(TAG, "assist structure transfer failed", failure)
-        CaptureReporter.reportAndStage(context, "structure transfer failed: ${failure::class.simpleName}")
+    /**
+     * The one place a capture decision is made, for both callbacks.
+     *
+     * A structure-less callback is NOT automatically a failure — see trap 2 in the class comment.
+     * While we are the ones who asked for the screen, an empty band means "keep waiting"; the
+     * timeout is what ends an attempt that never gets answered.
+     */
+    private fun handleAssist(
+        structure: AssistStructure?,
+        source: String,
+    ) {
+        if (structure == null && requestedData) {
+            waitingReason = "$source: empty band, still waiting for the screen"
+            Log.i(TAG, waitingReason!!)
+            CaptureReporter.report(context, waitingReason!!)
+            return
+        }
+        captureScreen(structure, source)
+        launchHermesAndFinish()
     }
 
     /**
      * Park whatever was on screen so the composer can offer it with the next question.
      *
-     * A blank capture is deliberately not parked: on a home screen or a lock screen there is
-     * nothing worth attaching, and an empty quoted block in the composer would be noise to delete
-     * before typing. "Blank" now also covers "the structure never arrived", and the log line tells
+     * A blank capture is deliberately not parked as content: on a home screen or a lock screen there
+     * is nothing worth attaching, and an empty quoted block in the composer would be noise to delete
+     * before typing. "Blank" here also covers "the structure never arrived", and the log line tells
      * those two apart instead of guessing.
      */
     private fun captureScreen(
@@ -160,10 +216,7 @@ class AssistantSession(
                 "capture via $source: gotStructure=${structure != null} windows=$windows chars=${text.length}",
             )
             if (text.isBlank()) {
-                CaptureReporter.reportAndStage(
-                    context,
-                    "$source: got=${structure != null} windows=$windows, no text",
-                )
+                stageDiagnosticOnce("$source: got=${structure != null} windows=$windows, no text")
                 return
             }
             val block =
@@ -171,8 +224,9 @@ class AssistantSession(
                     screenText = text,
                     sourcePackage = structure?.activityComponent?.packageName,
                 )
+            waitingReason = null
             if (block.isBlank()) {
-                CaptureReporter.reportAndStage(context, "$source: block came out blank ($windows windows)")
+                stageDiagnosticOnce("$source: block came out blank ($windows windows)")
                 return
             }
             ShareInbox.offer(IncomingShare(text = block))
@@ -186,8 +240,32 @@ class AssistantSession(
             // Never let a capture failure take the session down with it. Swallowed, but loudly:
             // this path's only previous failure mode was silence.
             Log.e(TAG, "capture failed via $source", t)
-            CaptureReporter.reportAndStage(context, "$source: threw ${t::class.simpleName}")
+            stageDiagnosticOnce("$source: threw ${t::class.simpleName}")
         }
+    }
+
+    override fun onAssistStructureFailure(failure: Throwable) {
+        // One band lost, not necessarily the whole attempt: the timeout decides that, so this only
+        // reports and records the reason instead of parking a line in the composer.
+        waitingReason = "structure transfer failed: ${failure::class.simpleName}"
+        Log.e(TAG, waitingReason!!, failure)
+        CaptureReporter.report(context, waitingReason!!)
+    }
+
+    /**
+     * Park a "nothing was captured" note in the composer, once.
+     *
+     * Every branch used to stage its own line, so one invocation could leave two or three of them and
+     * someone testing repeatedly ended up with a page of diagnostics in place of her message. One
+     * line per invocation still proves the staging lane works without becoming the message.
+     */
+    private fun stageDiagnosticOnce(message: String) {
+        if (stagedDiagnostic) {
+            CaptureReporter.report(context, message)
+            return
+        }
+        stagedDiagnostic = true
+        CaptureReporter.reportAndStage(context, message)
     }
 
     private fun launchHermes() {
