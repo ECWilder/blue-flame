@@ -1,7 +1,12 @@
 package com.m57.hermescontrol.ui.chat
 
 import android.content.pm.PackageManager
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -10,10 +15,12 @@ import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import com.m57.hermescontrol.data.model.Attachment
+import com.m57.hermescontrol.data.model.VoiceLiveStatusResponse
 import com.m57.hermescontrol.data.ws.ConnectionStatus
 import com.m57.hermescontrol.ui.chat.fullbleed.TranscriptUiState
 import com.m57.hermescontrol.ui.common.HermesUpdateController
 import com.m57.hermescontrol.ui.pet.PetState
+import com.m57.hermescontrol.voice.live.VoiceLiveUiState
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkStatic
@@ -21,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -77,6 +86,8 @@ class ChatScreenTest {
             HermesUpdateController(scope = CoroutineScope(Dispatchers.Main))
         every { mockViewModel.petState } returns MutableStateFlow(PetState.IDLE).asStateFlow()
         every { mockViewModel.petUnread } returns MutableStateFlow(false).asStateFlow()
+        every { mockViewModel.voiceLiveStatus } returns MutableStateFlow<VoiceLiveStatusResponse?>(null).asStateFlow()
+        every { mockViewModel.voiceLiveState } returns MutableStateFlow(VoiceLiveUiState()).asStateFlow()
 
         composeTestRule.setContent {
             ChatScreen(
@@ -130,6 +141,8 @@ class ChatScreenTest {
             HermesUpdateController(scope = CoroutineScope(Dispatchers.Main))
         every { mockViewModel.petState } returns MutableStateFlow(PetState.IDLE).asStateFlow()
         every { mockViewModel.petUnread } returns MutableStateFlow(false).asStateFlow()
+        every { mockViewModel.voiceLiveStatus } returns MutableStateFlow<VoiceLiveStatusResponse?>(null).asStateFlow()
+        every { mockViewModel.voiceLiveState } returns MutableStateFlow(VoiceLiveUiState()).asStateFlow()
 
         composeTestRule.setContent {
             ChatScreen(
@@ -141,5 +154,93 @@ class ChatScreenTest {
 
         composeTestRule.onNodeWithTag("chat_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("send_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun chatScreen_acceptedSendHidesKeyboardAndClearsFocus() {
+        val keyboard = FakeKeyboardController()
+        val mockViewModel = chatViewModel(sendResult = true)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                ChatScreen(
+                    onOpenDrawer = {},
+                    sessionId = null,
+                    viewModel = mockViewModel,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_input").performClick()
+        composeTestRule.onNodeWithTag("chat_input").performTextInput("Hello Hermes")
+        composeTestRule.onNodeWithTag("chat_input").assertIsFocused()
+        composeTestRule.onNodeWithTag("send_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input").assertIsNotFocused()
+        assertTrue("accepted send must hide the keyboard", keyboard.hideCount > 0)
+    }
+
+    @Test
+    fun chatScreen_rejectedSendKeepsFocusAndKeyboardOpen() {
+        val keyboard = FakeKeyboardController()
+        val mockViewModel = chatViewModel(sendResult = false)
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalSoftwareKeyboardController provides keyboard) {
+                ChatScreen(
+                    onOpenDrawer = {},
+                    sessionId = null,
+                    viewModel = mockViewModel,
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("chat_input").performClick()
+        composeTestRule.onNodeWithTag("chat_input").performTextInput("Hello Hermes")
+        composeTestRule.onNodeWithTag("chat_input").assertIsFocused()
+        composeTestRule.onNodeWithTag("send_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("chat_input").assertIsFocused()
+        assertEquals("rejected send must keep the keyboard open", 0, keyboard.hideCount)
+    }
+
+    private fun chatViewModel(sendResult: Boolean): ChatViewModel {
+        val uiState =
+            ChatUiState(
+                connectionStatus = ConnectionStatus.CONNECTED,
+                isSessionReady = true,
+            )
+        val mockViewModel = mockk<ChatViewModel>(relaxed = true)
+        every { mockViewModel.uiState } returns MutableStateFlow(uiState).asStateFlow()
+        every { mockViewModel.streamingState } returns MutableStateFlow(StreamingState()).asStateFlow()
+        every { mockViewModel.timelineState } returns MutableStateFlow(ChatTimelineState()).asStateFlow()
+        every { mockViewModel.reloginState } returns MutableStateFlow(ReloginUiState()).asStateFlow()
+        every { mockViewModel.transcriptState } returns
+            MutableStateFlow(
+                TranscriptUiState.resolve(uiState, ChatTimelineState(), StreamingState(), null, null),
+            ).asStateFlow()
+        every { mockViewModel.connectionOperationState } returns
+            MutableStateFlow(ConnectionOperationUiState()).asStateFlow()
+        every { mockViewModel.serverUpdate } returns
+            HermesUpdateController(scope = CoroutineScope(Dispatchers.Main))
+        every { mockViewModel.petState } returns MutableStateFlow(PetState.IDLE).asStateFlow()
+        every { mockViewModel.petUnread } returns MutableStateFlow(false).asStateFlow()
+        every { mockViewModel.voiceLiveStatus } returns MutableStateFlow<VoiceLiveStatusResponse?>(null).asStateFlow()
+        every { mockViewModel.voiceLiveState } returns MutableStateFlow(VoiceLiveUiState()).asStateFlow()
+        every { mockViewModel.sendMessage(any()) } returns sendResult
+        return mockViewModel
+    }
+
+    private class FakeKeyboardController : SoftwareKeyboardController {
+        var hideCount = 0
+            private set
+
+        override fun show() = Unit
+
+        override fun hide() {
+            hideCount++
+        }
     }
 }

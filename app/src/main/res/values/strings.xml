@@ -557,7 +557,7 @@
     <string name="connect_action_show_manual">Enter manually instead</string>
     <string name="connect_placeholder_token">API token</string>
     <string name="connect_server_url_label">Server URL</string>
-    <string name="connect_placeholder_server_url">https://host:9119/ or http://127.0.0.1:9119/</string>
+    <string name="connect_placeholder_server_url">https://host:9120/ or http://127.0.0.1:9120/</string>
     <string name="connect_http_confirm_title">Use unencrypted HTTP?</string>
     <string name="connect_http_confirm_body">%1$s does not use encryption. Anyone who can see this connection can read your credentials and messages. Use HTTPS or an SSH tunnel unless you trust this network.</string>
     <string name="connect_http_confirm_action">Allow HTTP for this gateway</string>
@@ -1692,7 +1692,7 @@
     <string name="auth_login_setup_guide_title">How to set up the Hermes dashboard</string>
     <string name="auth_login_setup_step_start">On the computer that runs Hermes, run this command. The first time, choose Username &amp; password, then pick yours.</string>
     <string name="auth_login_setup_step_connect_play">Use HTTPS or an SSH tunnel when possible. To use HTTP on a trusted network, enter the full http:// dashboard URL and confirm before connecting.</string>
-    <string name="auth_login_setup_step_connect">Back in this app, type the computer\'s IP address and port 9119 in the Server URL field, for example %1$s. Then enter the username and password from step&#160;1 here to sign in.</string>
+    <string name="auth_login_setup_step_connect">Back in this app, type the computer\'s IP address and port 9120 in the Server URL field, for example %1$s. Then enter the username and password from step&#160;1 here to sign in.</string>
     <string name="auth_login_setup_full_guide">Full setup guide</string>
 
     <!-- Landing Screen -->
@@ -2835,24 +2835,33 @@
     <string name="pet_manage_uninstall_body">Uninstall %1$s from this profile? You can re-adopt it from the gallery anytime.</string>
     <string name="agent_switcher_label">Switch agent</string>
     <string name="agent_switcher_no_profiles">No agents available</string>
-
-    <!-- Assistant voice panel (assistant gesture) -->
-    <string name="assistant_voice_waiting">Listening for your question</string>
-    <string name="assistant_voice_screen_context">Sending this screen context with the question</string>
-    <string name="assistant_voice_cancel">Cancel</string>
-    <string name="assistant_voice_stop">Stop</string>
-    <string name="assistant_voice_mic_live">MIC LIVE</string>
-    <string name="assistant_voice_listening">LISTENING</string>
-    <string name="assistant_voice_heard">HEARD</string>
-    <string name="assistant_voice_sending">SENDING</string>
-    <string name="assistant_voice_speaking">SPEAKING</string>
-    <string name="assistant_voice_answer">ANSWER</string>
-    <string name="assistant_voice_error">SOMETHING WENT WRONG</string>
-    <string name="assistant_voice_permission">Microphone permission is off, so the voice panel cannot listen</string>
-    <string name="assistant_voice_no_recognizer">No speech recognizer is available on this device</string>
-    <string name="assistant_voice_listen_failed">Could not hear that</string>
-    <string name="assistant_voice_send_failed">Could not send the question</string>
-    <string name="assistant_voice_no_reply">No answer came back in time</string>
-    <string name="assistant_voice_cancelled">Stopped before sending</string>
-    <string name="assistant_voice_stopped_after_send">Stopped. The question had already been sent, so the answer will still arrive in the chat</string>
+<string name="assistant_voice_waiting">Listening for your question</string>
+<string name="assistant_voice_screen_context">Sending this screen context with the question</string>
+<string name="assistant_voice_cancel">Cancel</string>
+<string name="assistant_voice_stop">Stop</string>
+<string name="assistant_voice_mic_live">MIC LIVE</string>
+<string name="assistant_voice_listening">LISTENING</string>
+<string name="assistant_voice_heard">HEARD</string>
+<string name="assistant_voice_sending">SENDING</string>
+<string name="assistant_voice_speaking">SPEAKING</string>
+<string name="assistant_voice_answer">ANSWER</string>
+<string name="assistant_voice_error">SOMETHING WENT WRONG</string>
+<string name="assistant_voice_permission">Microphone permission is off, so the voice panel cannot listen</string>
+<string name="assistant_voice_no_recognizer">No speech recognizer is available on this device</string>
+<string name="assistant_voice_listen_failed">Could not hear that</string>
+<string name="assistant_voice_send_failed">Could not send the question</string>
+<string name="assistant_voice_no_reply">No answer came back in time</string>
+<string name="assistant_voice_cancelled">Stopped before sending</string>
+<string name="assistant_voice_stopped_after_send">Stopped. The question had already been sent, so the answer will still arrive in the chat</string>
+<string name="voice_live_start_call">Start Live Voice call</string>
+<string name="voice_live_phase_connecting">Connecting…</string>
+<string name="voice_live_phase_listening">Listening</string>
+<string name="voice_live_phase_thinking">Hermes is working…</string>
+<string name="voice_live_phase_speaking">Speaking</string>
+<string name="voice_live_phase_error">Call ended with an error</string>
+<string name="voice_live_collapse">Collapse to chat</string>
+<string name="voice_live_audio_route">Audio output: %1$s</string>
+<string name="voice_live_mute">Mute microphone</string>
+<string name="voice_live_unmute">Unmute microphone</string>
+<string name="voice_live_hang_up">Hang up</string>
 </resources>

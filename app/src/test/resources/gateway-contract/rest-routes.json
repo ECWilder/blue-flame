@@ -62,6 +62,12 @@
     },
     {
       "method": "POST",
+      "path": "/api/audio/voice-live/release",
+      "normalized_path": "/api/audio/voice-live/release",
+      "source": "hermes_cli/web_routers/audio.py"
+    },
+    {
+      "method": "POST",
       "path": "/api/audio/voice-live/session",
       "normalized_path": "/api/audio/voice-live/session",
       "source": "hermes_cli/web_routers/audio.py"
@@ -100,6 +106,12 @@
       "method": "POST",
       "path": "/api/chat/image-upload",
       "normalized_path": "/api/chat/image-upload",
+      "source": "hermes_cli/web_routers/files.py"
+    },
+    {
+      "method": "POST",
+      "path": "/api/chat/media-upload",
+      "normalized_path": "/api/chat/media-upload",
       "source": "hermes_cli/web_routers/files.py"
     },
     {
@@ -238,6 +250,18 @@
       "method": "POST",
       "path": "/api/cron/jobs",
       "normalized_path": "/api/cron/jobs",
+      "source": "hermes_cli/web_routers/cron.py"
+    },
+    {
+      "method": "GET",
+      "path": "/api/cron/jobs/paused/{draft_id}",
+      "normalized_path": "/api/cron/jobs/paused/{}",
+      "source": "hermes_cli/web_routers/cron.py"
+    },
+    {
+      "method": "POST",
+      "path": "/api/cron/jobs/paused/{draft_id}",
+      "normalized_path": "/api/cron/jobs/paused/{}",
       "source": "hermes_cli/web_routers/cron.py"
     },
     {
@@ -581,6 +605,18 @@
       "path": "/api/fs/download",
       "normalized_path": "/api/fs/download",
       "source": "hermes_cli/web_routers/files.py"
+    },
+    {
+      "method": "POST",
+      "path": "/api/fs/export-report",
+      "normalized_path": "/api/fs/export-report",
+      "source": "hermes_cli/web_routers/report_export.py"
+    },
+    {
+      "method": "GET",
+      "path": "/api/fs/export-report/preflight",
+      "normalized_path": "/api/fs/export-report/preflight",
+      "source": "hermes_cli/web_routers/report_export.py"
     },
     {
       "method": "GET",
@@ -1835,12 +1871,6 @@
       "path": "/api/plugins/kanban/workflow",
       "normalized_path": "/api/plugins/kanban/workflow",
       "source": "plugins/kanban/dashboard/plugin_api.py"
-    },
-    {
-      "method": "POST",
-      "path": "/api/pool/claim",
-      "normalized_path": "/api/pool/claim",
-      "source": "hermes_cli/web_routers/pool_claim.py"
     },
     {
       "method": "GET",

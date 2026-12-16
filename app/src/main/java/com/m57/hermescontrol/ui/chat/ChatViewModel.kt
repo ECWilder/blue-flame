@@ -25,6 +25,10 @@ import com.m57.hermescontrol.data.model.SessionMessagesResponse
 import com.m57.hermescontrol.data.model.SessionTimelineEntry
 import com.m57.hermescontrol.data.model.Toolset
 import com.m57.hermescontrol.data.model.UsageSnapshotResponse
+import com.m57.hermescontrol.data.model.VoiceLiveHistoryContent
+import com.m57.hermescontrol.data.model.VoiceLiveHistoryMessage
+import com.m57.hermescontrol.data.model.VoiceLiveMode
+import com.m57.hermescontrol.data.model.VoiceLiveStatusResponse
 import com.m57.hermescontrol.data.model.launchCwd
 import com.m57.hermescontrol.data.model.parseContextBreakdown
 import com.m57.hermescontrol.data.model.parseSlashUsageAccountUsage
@@ -37,6 +41,8 @@ import com.m57.hermescontrol.data.remote.NetworkResult
 import com.m57.hermescontrol.data.remote.OkHttpProvider
 import com.m57.hermescontrol.data.remote.safeApiCall
 import com.m57.hermescontrol.data.remote.safeApiRead
+import com.m57.hermescontrol.data.repository.VoiceLiveGrantCache
+import com.m57.hermescontrol.data.repository.VoiceLiveRepository
 import com.m57.hermescontrol.data.repository.VoiceNoteRepository
 import com.m57.hermescontrol.data.session.ActiveSessionHolder
 import com.m57.hermescontrol.data.session.DeletedSessionEvents
@@ -68,6 +74,8 @@ import com.m57.hermescontrol.data.ws.contract.EmptyParams
 import com.m57.hermescontrol.data.ws.contract.FileAttachParams
 import com.m57.hermescontrol.data.ws.contract.ImageAttachBytesParams
 import com.m57.hermescontrol.data.ws.contract.ImageAttachParams
+import com.m57.hermescontrol.data.ws.contract.MediaAttachBytesParams
+import com.m57.hermescontrol.data.ws.contract.MediaAttachParams
 import com.m57.hermescontrol.data.ws.contract.PetScaleParams
 import com.m57.hermescontrol.data.ws.contract.PetSlugParams
 import com.m57.hermescontrol.data.ws.contract.ProcessStopParams
@@ -96,6 +104,7 @@ import com.m57.hermescontrol.data.ws.contract.SlashExecParams
 import com.m57.hermescontrol.data.ws.contract.SubagentInterruptParams
 import com.m57.hermescontrol.data.ws.contract.SubagentSteerParams
 import com.m57.hermescontrol.data.ws.contract.TypedRpcSender
+import com.m57.hermescontrol.data.ws.contract.VOICE_LIVE_SURFACE
 import com.m57.hermescontrol.data.ws.parseApprovalKindFields
 import com.m57.hermescontrol.data.ws.toAny
 import com.m57.hermescontrol.data.ws.toJsonElement
@@ -114,6 +123,12 @@ import com.m57.hermescontrol.ui.pet.PetActivity
 import com.m57.hermescontrol.ui.pet.PetActivityController
 import com.m57.hermescontrol.ui.pet.PetState
 import com.m57.hermescontrol.ui.pet.toPetSignals
+import com.m57.hermescontrol.voice.audio.AndroidCallAudioPlatform
+import com.m57.hermescontrol.voice.audio.CallAudioRoute
+import com.m57.hermescontrol.voice.audio.CallAudioRouter
+import com.m57.hermescontrol.voice.live.AndroidVoiceLiveCallServiceController
+import com.m57.hermescontrol.voice.live.DefaultVoiceLiveTransportFactory
+import com.m57.hermescontrol.voice.live.VoiceLiveUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -162,7 +177,8 @@ private const val PROMPT_HISTORY_LOCAL_CAP = 100
 private const val ACCOUNT_USAGE_REFRESH_MS = 30_000L
 private const val VOICE_NOTE_OFFLINE_MESSAGE = "Voice note not sent — not connected"
 private const val VOICE_NOTE_EMPTY_MESSAGE = "No speech detected in the voice note"
-private const val VOICE_NOTE_FAILED_MESSAGE = "Voice note transcription failed"
+private const val VOICE_NOTE_FAILED_MESSAGE =
+    "Voice note transcription failed (check speech-to-text setup on the gateway)"
 private const val VOICE_NOTE_UNSENT_MESSAGE =
     "Voice note not sent — transcript kept in the input field"
 
@@ -591,6 +607,7 @@ class ChatViewModel(
     private val historyDispatcher: kotlinx.coroutines.CoroutineDispatcher = searchDispatcher,
     private val sendStore: ChatSendStore = ChatSendStore(application),
     private val voiceNoteRepository: VoiceNoteRepository = VoiceNoteRepository(),
+    private val voiceLiveRepository: VoiceLiveRepository = VoiceLiveRepository(),
     internal val onCompressionHistoryReplacedForTest: (() -> Unit)? = null,
     private val projectsSource: ProjectsSource = HermesProjectsSource(),
     private val promptHistoryRepository: PromptHistoryRepository = PromptHistoryRepository(),
@@ -620,6 +637,118 @@ class ChatViewModel(
     /** Guarded by localTranscriptAppendLock; advanced only after the RPC replacement commits. */
     private val compressedHistoryEpochs = mutableMapOf<String, Pair<Long, Long>>()
     val connectionOperationState: StateFlow<ConnectionOperationUiState> = connectionOperationDelegate.state
+
+    private val voiceLiveGrantCache = VoiceLiveGrantCache(voiceLiveRepository)
+    private val voiceLiveDelegate =
+        ChatVoiceLiveDelegate(
+            repository = voiceLiveRepository,
+            grantCache = voiceLiveGrantCache,
+            transportFactory =
+                DefaultVoiceLiveTransportFactory(
+                    context = application.applicationContext,
+                    repository = voiceLiveRepository,
+                    grantCache = voiceLiveGrantCache,
+                ),
+            audioRouterFactory = { onFocusLost ->
+                CallAudioRouter(
+                    platform = AndroidCallAudioPlatform(application.applicationContext),
+                    onFocusLostPermanent = onFocusLost,
+                )
+            },
+            serviceController = AndroidVoiceLiveCallServiceController(application.applicationContext),
+            scopeProvider = { runCatching { AuthManager.currentDataScope() }.getOrNull() },
+            historyProvider = ::buildVoiceLiveSeedHistory,
+            submitDelegatedPrompt = ::submitVoiceLiveDelegationPrompt,
+            coroutineScope = viewModelScope,
+        )
+    val voiceLiveStatus: StateFlow<VoiceLiveStatusResponse?> = voiceLiveDelegate.status
+    val voiceLiveState: StateFlow<VoiceLiveUiState> = voiceLiveDelegate.uiState
+
+    fun refreshVoiceLiveStatus() = voiceLiveDelegate.refreshStatus()
+
+    fun startLiveCall(engineOverride: VoiceLiveMode? = null) = voiceLiveDelegate.startCall(engineOverride)
+
+    fun endLiveCall() = voiceLiveDelegate.endCall("user_hangup")
+
+    fun toggleLiveCallMute() = voiceLiveDelegate.toggleMute()
+
+    fun setLiveCallExpanded(expanded: Boolean) = voiceLiveDelegate.setExpanded(expanded)
+
+    fun selectLiveCallAudioRoute(route: CallAudioRoute) = voiceLiveDelegate.selectAudioRoute(route)
+
+    fun dismissLiveCallError() = voiceLiveDelegate.dismissError()
+
+    private fun buildVoiceLiveSeedHistory(): List<VoiceLiveHistoryMessage> {
+        val out = ArrayDeque<VoiceLiveHistoryMessage>()
+        var budget = 6_000
+        for (msg in _uiState.value.messages.asReversed()) {
+            val role =
+                when (msg.role) {
+                    MessageRole.USER -> "user"
+                    MessageRole.ASSISTANT -> "assistant"
+                    else -> continue
+                }
+            val text =
+                msg.content
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                    .take(1_200)
+            if (text.isEmpty()) continue
+            if (out.size >= 24 || budget - text.length < 0) break
+            budget -= text.length
+            val type = if (role == "assistant") "output_text" else "input_text"
+            out.addFirst(
+                VoiceLiveHistoryMessage(
+                    role = role,
+                    content = listOf(VoiceLiveHistoryContent(type = type, text = text)),
+                ),
+            )
+        }
+        return out.toList()
+    }
+
+    private suspend fun submitVoiceLiveDelegationPrompt(
+        prompt: String,
+        voiceContext: String?,
+        @Suppress("UNUSED_PARAMETER") generation: Long,
+    ): VoiceLiveSubmitResult {
+        val sessionId = runtimeSessionId ?: _uiState.value.currentSessionId ?: return VoiceLiveSubmitResult(false)
+        val userMessage =
+            ChatMessage(
+                role = MessageRole.USER,
+                content = prompt,
+                tokenCount = TokenEstimator.estimate(prompt).takeIf { it > 0 },
+                messageProvenance = MessageProvenance.LOCAL_PENDING,
+            )
+        _uiState.update { state ->
+            state.copy(messages = state.messages + userMessage)
+        }
+        val queued = mainTurnBusy
+        if (wsClient.sessionAuthority) {
+            wsClient.sendMessage(
+                sessionId = sessionId,
+                text = prompt,
+                onSent = null,
+                queued = queued,
+                submissionId = userMessage.id,
+                surface = VOICE_LIVE_SURFACE,
+                voiceContext = voiceContext,
+                voiceTurn = true,
+            )
+        } else {
+            wsClient.sendMessage(
+                sessionId = sessionId,
+                text = prompt,
+                onSent = null,
+                queued = queued,
+                surface = VOICE_LIVE_SURFACE,
+                voiceContext = voiceContext,
+                voiceTurn = true,
+            )
+        }
+        return VoiceLiveSubmitResult(accepted = true)
+    }
+
     private val connectionBrowserReturnTracker = BrowserReturnTracker()
 
     fun connectionBrowserLaunched(operationId: String) = connectionBrowserReturnTracker.start(operationId)
@@ -1493,6 +1622,7 @@ class ChatViewModel(
         invalidateCommandCatalog(clearCatalog = false)
         fetchCommandCatalog()
         modelSwitchDelegate.preloadModelOptions()
+        voiceLiveDelegate.onScopeChanged(composerScope)
         val currentId = _uiState.value.currentSessionId
         if (currentId != null) {
             // The gateway saved this session when it was created, so resume it. Do not create another.
@@ -1683,6 +1813,27 @@ class ChatViewModel(
 
         // Process side-effects from the reducer
         dispatchReducerEffects(result.effects)
+
+        // Forward active-session stream events to Live Voice when a delegation is in flight.
+        val voiceEventSessionId =
+            when (effectiveEvent) {
+                is WsEvent.MessageToken -> effectiveEvent.sessionId
+                is WsEvent.MessageComplete -> effectiveEvent.sessionId
+                is WsEvent.ToolStart -> effectiveEvent.sessionId
+                is WsEvent.ToolComplete -> effectiveEvent.sessionId
+                is WsEvent.ToolProgress -> effectiveEvent.sessionId
+                else -> null
+            }
+        if (effectiveEvent is WsEvent.MessageToken ||
+            effectiveEvent is WsEvent.MessageComplete ||
+            effectiveEvent is WsEvent.ToolStart ||
+            effectiveEvent is WsEvent.ToolComplete ||
+            effectiveEvent is WsEvent.ToolProgress
+        ) {
+            if (isCurrentSession(voiceEventSessionId)) {
+                voiceLiveDelegate.onWsEvent(effectiveEvent)
+            }
+        }
 
         // Handle complex events that need ViewModel-specific context
         when (event) {
@@ -4731,6 +4882,7 @@ class ChatViewModel(
 
                 for (prepared in preparedAttachments) {
                     val attachment = prepared.attachment
+                    val isMedia = attachment.isAudio || attachment.isVideo
                     try {
                         val staged = prepared.staged
                         if (staged != null && attachment.isImage) {
@@ -4752,6 +4904,28 @@ class ChatViewModel(
                             val ok = (result as? Map<String, Any?>)?.get("attached") as? Boolean
                             if (ok != true) error("Image attachment was not accepted")
                             continue
+                        }
+                        if (staged != null && isMedia && staged.cleanupPath == null) {
+                            val mediaAttached =
+                                try {
+                                    val deferred =
+                                        enqueueOwned {
+                                            wsClient.requestTyped(
+                                                RpcMethods.MEDIA_ATTACH,
+                                                MediaAttachParams(sessionId = owner.agentSessionId, path = staged.path),
+                                            )
+                                        } ?: return@launch
+                                    val response = deferred.await()
+                                    val result = if (response is JsonElement) response.toAny() else response
+
+                                    @Suppress("UNCHECKED_CAST")
+                                    val ok = (result as? Map<String, Any?>)?.get("attached") as? Boolean
+                                    if (ok != true) error("Media attachment was not accepted")
+                                    true
+                                } catch (e: HermesWsClient.HermesRpcException) {
+                                    if (e.code == -32601) false else throw e
+                                }
+                            if (mediaAttached) continue
                         }
                         if (staged != null) {
                             val deferred =
@@ -4798,6 +4972,50 @@ class ChatViewModel(
                             if (reply["attached"] != true) error("Image attachment was not accepted")
                             if (authorityImages) {
                                 imageRefs += requireImageRef(reply["path"] as? String, reply["mime"] as? String)
+                            }
+                        } else if (isMedia) {
+                            val mediaAttached =
+                                try {
+                                    val deferred =
+                                        enqueueOwned {
+                                            wsClient.requestTyped(
+                                                RpcMethods.MEDIA_ATTACH_BYTES,
+                                                MediaAttachBytesParams(
+                                                    sessionId = owner.agentSessionId,
+                                                    contentBase64 = "data:${attachment.mimeType};base64,$b64",
+                                                    filename = attachment.name,
+                                                    ext = attachment.fileExtension,
+                                                ),
+                                            )
+                                        } ?: return@launch
+                                    val response = deferred.await()
+                                    val result = if (response is JsonElement) response.toAny() else response
+
+                                    val reply = result as? Map<*, *> ?: error("Invalid media attachment response")
+                                    if (reply["attached"] != true) error("Media attachment was not accepted")
+                                    true
+                                } catch (e: HermesWsClient.HermesRpcException) {
+                                    if (e.code == -32601) false else throw e
+                                }
+                            if (!mediaAttached) {
+                                val deferred =
+                                    enqueueOwned {
+                                        wsClient.requestTyped(
+                                            RpcMethods.FILE_ATTACH,
+                                            FileAttachParams(
+                                                sessionId = owner.agentSessionId,
+                                                dataUrl = "data:${attachment.mimeType};base64,$b64",
+                                                name = attachment.name,
+                                            ),
+                                        )
+                                    } ?: return@launch
+                                val response = deferred.await()
+                                val result = if (response is JsonElement) response.toAny() else response
+
+                                @Suppress("UNCHECKED_CAST")
+                                val refText = (result as? Map<String, Any?>)?.get("ref_text") as? String
+                                if (refText.isNullOrBlank()) error("File attachment was not accepted")
+                                fileRefs.add(refText)
                             }
                         } else {
                             val deferred =
@@ -9634,6 +9852,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        voiceLiveDelegate.endCall("viewmodel_cleared")
         subagentsDelegate.closeSubagentTranscript()
         // PERF-16: Don't disconnect the global HermesWsClient singleton when
         // leaving the Chat screen — it's used by background notification reply.

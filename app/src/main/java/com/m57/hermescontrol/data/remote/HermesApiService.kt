@@ -18,6 +18,7 @@ import com.m57.hermescontrol.data.model.BulkDeleteResponse
 import com.m57.hermescontrol.data.model.CancelHermesUpdateRequest
 import com.m57.hermescontrol.data.model.CancelUpdateResponse
 import com.m57.hermescontrol.data.model.ChatImageUploadResponse
+import com.m57.hermescontrol.data.model.ChatMediaUploadResponse
 import com.m57.hermescontrol.data.model.CheckpointsResponse
 import com.m57.hermescontrol.data.model.ConfigSchemaResponse
 import com.m57.hermescontrol.data.model.ConfigUpdateRequest
@@ -46,6 +47,7 @@ import com.m57.hermescontrol.data.model.EnvVarRevealResponse
 import com.m57.hermescontrol.data.model.EnvVarUpdate
 import com.m57.hermescontrol.data.model.GatewayMigrationPlan
 import com.m57.hermescontrol.data.model.GatewayMigrationStartResponse
+import com.m57.hermescontrol.data.model.GeminiLiveModelsResponse
 import com.m57.hermescontrol.data.model.HealthStatus
 import com.m57.hermescontrol.data.model.HookCreateRequest
 import com.m57.hermescontrol.data.model.HookDeleteRequest
@@ -173,6 +175,11 @@ import com.m57.hermescontrol.data.model.UpdateProfileModelRequest
 import com.m57.hermescontrol.data.model.UpdateProfileSoulRequest
 import com.m57.hermescontrol.data.model.UpdateRawConfigRequest
 import com.m57.hermescontrol.data.model.UpdateReceiptResponse
+import com.m57.hermescontrol.data.model.VoiceLiveReleaseRequest
+import com.m57.hermescontrol.data.model.VoiceLiveReleaseResponse
+import com.m57.hermescontrol.data.model.VoiceLiveSessionRequest
+import com.m57.hermescontrol.data.model.VoiceLiveSessionResponse
+import com.m57.hermescontrol.data.model.VoiceLiveStatusResponse
 import com.m57.hermescontrol.data.model.WebhookSubscription
 import com.m57.hermescontrol.data.model.WebhookToggleSubscriptionRequest
 import com.m57.hermescontrol.data.model.WebhooksResponse
@@ -1148,7 +1155,7 @@ interface HermesApiService : KanbanApiService {
 
     // ── Managed Files ──────────────────────────────────────────────────
     // Backed by hermes_cli/web_server.py /api/files* endpoints. The mobile app
-    // talks to the dashboard (9119) and authenticates with the standard
+    // talks to the dashboard (9120) and authenticates with the standard
     // Bearer/session-cookie middleware, so no ?token= query param is needed.
     @GET("api/files")
     suspend fun listManagedFiles(
@@ -1180,6 +1187,13 @@ interface HermesApiService : KanbanApiService {
         @Body body: okhttp3.RequestBody,
     ): Response<ChatImageUploadResponse>
 
+    // `{"data_url", "filename"}` JSON, streamed by the caller so a large audio/video clip never sits in memory.
+    @POST("api/chat/media-upload")
+    suspend fun uploadChatMedia(
+        @Query("profile") profile: String?,
+        @Body body: okhttp3.RequestBody,
+    ): Response<ChatMediaUploadResponse>
+
     @POST("api/files/mkdir")
     suspend fun createManagedDirectory(
         @Body body: ManagedDirectoryCreate,
@@ -1208,4 +1222,28 @@ interface HermesApiService : KanbanApiService {
         @Body request: TtsSpeakRequest,
         @Query("profile") profile: String? = null,
     ): Response<TtsSpeakResponse>
+
+    // ── Audio: Live Voice broker ─────────────────────────────────────────
+    @GET("api/audio/voice-live/status")
+    suspend fun getVoiceLiveStatus(
+        @Query("profile") profile: String? = null,
+    ): Response<VoiceLiveStatusResponse>
+
+    @POST("api/audio/voice-live/session")
+    suspend fun createVoiceLiveSession(
+        @Body body: VoiceLiveSessionRequest,
+        @Query("profile") profile: String? = null,
+    ): Response<VoiceLiveSessionResponse>
+
+    @POST("api/audio/voice-live/release")
+    suspend fun releaseVoiceLiveSession(
+        @Body body: VoiceLiveReleaseRequest,
+        @Query("profile") profile: String? = null,
+    ): Response<VoiceLiveReleaseResponse>
+
+    @GET("api/audio/voice-live/gemini/models")
+    suspend fun getGeminiLiveModels(
+        @Query("include_all") includeAll: Boolean = false,
+        @Query("profile") profile: String? = null,
+    ): Response<GeminiLiveModelsResponse>
 }
