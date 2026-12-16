@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: fork-debug-build
@@ -59,3 +59,18 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Publish the release the in-app updater reads
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.FORK_PAT || secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(cat release-version.txt)-nar.${GITHUB_RUN_NUMBER}"
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          cp "$APK" "hermes-dev-${VERSION}.apk"
+          sha256sum "hermes-dev-${VERSION}.apk" > SHA256SUMS
+          printf '%s\n' "$VERSION" > version.txt
+          gh release create "v${VERSION}" \
+            --repo Septa-Serpenta-Seraph/hermes-mobile \
+            --title "Hermes Dev ${VERSION}" \
+            --notes "Fork build of upstream v$(cat release-version.txt), built from commit ${GITHUB_SHA:0:8} by Fork Debug Build run ${GITHUB_RUN_NUMBER}. Signed with the fork's committed debug keystore, so it installs in place over the previous dev build." \
+            "hermes-dev-${VERSION}.apk" SHA256SUMS version.txt
