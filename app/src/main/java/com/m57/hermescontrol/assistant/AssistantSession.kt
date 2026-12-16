@@ -38,10 +38,10 @@ private const val NO_DATA_TIMEOUT_MS = 2_000L
 /**
  * Handles a single assistant invocation.
  *
- * There is still no voice UI — every trigger (long-press power / corner swipe) opens the app in
- * the foreground, then closes the session. What is new is the screen: Android hands an assistant
- * the invoked-from view hierarchy as an [AssistStructure], and this app used to receive it and
- * drop it on the floor.
+ * The gesture opens the voice panel ([VoiceAssistantActivity]) rather than the chat: press, speak,
+ * and the answer comes back spoken, with whatever was on screen quoted above the question. What the
+ * screen capture does is unchanged — Android hands an assistant the invoked-from view hierarchy as an
+ * [AssistStructure], and this app used to receive it and drop it on the floor.
  *
  * Ordering matters here and is not obvious, and there are two separate traps:
  *
@@ -60,10 +60,11 @@ private const val NO_DATA_TIMEOUT_MS = 2_000L
  *    real structure is dropped on a dead session. So a null band while we are the ones who asked
  *    means "keep waiting", and only the timeout ends an attempt nobody answers.
  *
- * The capture is parked in [ShareInbox] rather than sent, reusing the existing #1601 lane: the
- * text lands in the composer once the chat is connected, and nothing staged is ever auto-sent.
- * The question still goes where it always went, with the screen quoted above it, and the human is
- * the one who presses send.
+ * The capture now rides to the voice panel as an intent extra: the panel shows the block on screen
+ * during its send beat and quotes it above the spoken question, which is the same prompt shape the
+ * composer produces. It is no longer parked in [ShareInbox] on the normal path — that would leave a
+ * duplicate of the same text sitting in the composer behind a question that was already sent — but
+ * the lane is kept as the fallback for a panel launch that cannot start.
  *
  * Every branch of the capture logs, on purpose. The first build shipped without a single log line,
  * so a silent failure was indistinguishable from an empty screen — "nothing appeared in the
@@ -115,6 +116,15 @@ class AssistantSession(
 
     /** A "nothing captured" note is parked in the composer at most once per invocation. */
     private var stagedDiagnostic = false
+
+    /**
+     * The quoted screen block this invocation captured, for the panel's intent.
+     *
+     * It used to be parked in [ShareInbox] for the composer. The panel now owns the message, so the
+     * block travels as an intent extra instead — staging it as well would leave a duplicate draft
+     * sitting behind the question the panel already sent.
+     */
+    private var capturedBlock: String? = null
 
     private val finishWithoutData =
         Runnable {
@@ -277,12 +287,12 @@ class AssistantSession(
                 stageDiagnosticOnce("$source: block came out blank ($windows windows)")
                 return
             }
-            ShareInbox.offer(IncomingShare(text = block))
-            Log.i(TAG, "capture staged ${block.length} chars for the composer")
+            capturedBlock = block
+            Log.i(TAG, "capture held ${block.length} chars for the voice panel")
             // Deliberately counts only, never the text: a notification sits on the lock screen.
             CaptureReporter.report(
                 context,
-                "$source: staged ${block.length} chars from $windows windows",
+                "$source: captured ${block.length} chars from $windows windows",
             )
         } catch (t: Throwable) {
             // Never let a capture failure take the session down with it. Swallowed, but loudly:
@@ -311,9 +321,9 @@ class AssistantSession(
         if (text.isBlank()) return false
         val block = AssistTextExtractor.asPromptBlock(screenText = text, sourcePackage = null)
         if (block.isBlank()) return false
-        ShareInbox.offer(IncomingShare(text = block))
-        Log.i(TAG, "screen reader staged ${block.length} chars for the composer")
-        CaptureReporter.report(context, "screen reader staged ${block.length} chars")
+        capturedBlock = block
+        Log.i(TAG, "screen reader held ${block.length} chars for the voice panel")
+        CaptureReporter.report(context, "screen reader captured ${block.length} chars")
         return true
     }
 
@@ -345,30 +355,50 @@ class AssistantSession(
         if (launched) return
         launched = true
 
-        val intent =
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        // Land in the conversation the person was last in rather than a fresh draft.
-        //
-        // "Restore Last Session" does not cover this launch: it applies to a cold start, and
-        // FLAG_ACTIVITY_CLEAR_TOP re-enters the running app through onNewIntent instead. The app
-        // already has the right path — the action a notification tap uses, which routes through
-        // NavigationController.openChatSessionFromNotification on both onCreate and onNewIntent — so
-        // we borrow it rather than inventing one. The unscoped variant needs only the session id.
+        // The panel is the launch TARGET now: the gesture opens a voice UI, not a chat. The
+        // session-targeted action and its extras still ride along unchanged — the panel reads the
+        // session id out of them, and they are the same pair a notification reply uses.
         val sessionId = AuthManager.getLastOpenedSessionId()
         val scope = replyNotificationScopeId()
+        val intent = Intent(context, VoiceAssistantActivity::class.java)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.action = MainActivity.ACTION_OPEN_SCOPED_CHAT_FROM_NOTIFICATION
+        intent.putExtra(VoiceAssistantActivity.EXTRA_SCREEN_BLOCK, capturedBlock.orEmpty())
         if (sessionId.isNullOrBlank() || scope.isNullOrBlank()) {
-            CaptureReporter.report(context, "no last session/scope recorded; opening a fresh chat")
+            CaptureReporter.report(context, "no last session/scope recorded; the panel has no target")
         } else {
-            // The SCOPED variant, not the plain one. Both end at
-            // NavigationController.openChatSessionFromNotification, but only this one waits for
-            // AuthManager to reach Ready before navigating — the plain one fires immediately and its
-            // navigation is dropped while the app is still starting, which lands her on a fresh draft
-            // even though the session id was correct.
+            intent.putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
+            intent.putExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID, scope)
+            CaptureReporter.report(context, "opening the voice panel on the last chat session")
+        }
+        try {
+            context.startActivity(intent)
+        } catch (t: Throwable) {
+            // A launch that cannot happen must not lose the screen text with it: fall back to the
+            // pre-panel behaviour, which is park the block in the composer and open the chat.
+            Log.e(TAG, "voice panel launch failed", t)
+            CaptureReporter.report(context, "voice panel launch failed: ${t::class.simpleName}")
+            stageBlockForComposer()
+            launchChat()
+        }
+    }
+
+    /** The pre-panel lane, kept only for the case where the panel cannot be started. */
+    private fun stageBlockForComposer() {
+        val block = capturedBlock ?: return
+        ShareInbox.offer(IncomingShare(text = block))
+        CaptureReporter.report(context, "screen block parked in the composer instead")
+    }
+
+    private fun launchChat() {
+        val intent = Intent(context, MainActivity::class.java)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val sessionId = AuthManager.getLastOpenedSessionId()
+        val scope = replyNotificationScopeId()
+        if (sessionId != null && scope != null) {
             intent.action = MainActivity.ACTION_OPEN_SCOPED_CHAT_FROM_NOTIFICATION
             intent.putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
             intent.putExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID, scope)
-            CaptureReporter.report(context, "opening the last chat session, not a fresh draft")
         }
         context.startActivity(intent)
     }

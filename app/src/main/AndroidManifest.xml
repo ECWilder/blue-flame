@@ -150,6 +150,18 @@
             android:exported="true" />
 
         <!--
+            The assistant gesture's voice panel, opened by AssistantSession with the captured screen
+            text. Not exported: nothing outside the app can open it, and it is excluded from recents
+            because it is a transient panel rather than a place in the app.
+        -->
+        <activity
+            android:name=".assistant.VoiceAssistantActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.HermesControl" />
+
+        <!--
             Reads the screen when the assist API refuses to. Off until the user enables it in
             Settings → Accessibility, and narrow by construction: no events are acted on, one
             snapshot per invocation, password subtrees skipped.

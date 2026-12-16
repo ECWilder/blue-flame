@@ -2835,4 +2835,23 @@
     <string name="pet_manage_uninstall_body">Uninstall %1$s from this profile? You can re-adopt it from the gallery anytime.</string>
     <string name="agent_switcher_label">Switch agent</string>
     <string name="agent_switcher_no_profiles">No agents available</string>
+
+    <!-- Assistant voice panel (assistant gesture) -->
+    <string name="assistant_voice_waiting">Listening for your question</string>
+    <string name="assistant_voice_screen_context">Sending this screen context with the question</string>
+    <string name="assistant_voice_cancel">Cancel</string>
+    <string name="assistant_voice_stop">Stop</string>
+    <string name="assistant_voice_mic_live">MIC LIVE</string>
+    <string name="assistant_voice_listening">LISTENING</string>
+    <string name="assistant_voice_heard">HEARD</string>
+    <string name="assistant_voice_sending">SENDING</string>
+    <string name="assistant_voice_speaking">SPEAKING</string>
+    <string name="assistant_voice_answer">ANSWER</string>
+    <string name="assistant_voice_error">SOMETHING WENT WRONG</string>
+    <string name="assistant_voice_permission">Microphone permission is off, so the voice panel cannot listen</string>
+    <string name="assistant_voice_no_recognizer">No speech recognizer is available on this device</string>
+    <string name="assistant_voice_listen_failed">Could not hear that</string>
+    <string name="assistant_voice_send_failed">Could not send the question</string>
+    <string name="assistant_voice_no_reply">No answer came back in time</string>
+    <string name="assistant_voice_cancelled">Stopped before sending</string>
 </resources>
