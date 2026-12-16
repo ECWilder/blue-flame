@@ -66,9 +66,12 @@ Design rules that follow from that, all implemented here:
 
 - **On demand only.** Subscribe to one event type because the platform requires one, then ignore
   every event. The service never streams and never reads on its own initiative.
-- **One snapshot per invocation**, taken as a last resort: give the assist path its timeout, then
-  read the screen *before* bringing this app's own activity forward, so what is captured is what the
-  user was looking at rather than this app.
+- **One snapshot per invocation, taken at the gesture**, inside the session's own `onShow`, before
+  anything of this app can be brought forward. Reading later loses a race that is easy to lose: the
+  session our own `show()` call creates re-enters `onShow` with `flags=0`, and if that path launches
+  the app, the foreground window is then this app and a late read returns **our own conversation**.
+  Hold the early text process-wide (the second session is a different instance), consume it once, and
+  prefer it over any later read.
 - **Skip `isPassword` subtrees wholesale** rather than trusting platform redaction.
 - **Write nothing down.** Stage into the composer; the text leaves the device only when the user
   presses send.
@@ -119,6 +122,30 @@ Android facts to know:
 - The app may already have a session-targeting launch path for its notification replies. Reuse it
   rather than inventing one: name the session explicitly in the launch intent, and the same routing
   that a notification tap uses (`onCreate` *and* `onNewIntent`) will open the right conversation.
+  Prefer the **scoped** variant where one exists: it waits for the app's auth store to reach ready
+  before navigating. The unscoped variant navigates immediately, and that navigation is dropped while
+  the app is still starting, so the user lands on a fresh draft even though the session id was
+  correct.
+- Do not launch the app while an assist request is in flight. The request is dispatched against the
+  focused activity, so this app becoming top is itself what makes the request come back empty. Wait
+  for the answer, and let the timeout open the app.
+
+## Verified end to end
+
+Device log from the first working press, in order, with the numbers it produced:
+
+```
+session shown, flags=4                        <- the gesture
+screen reader: 335 lines -> 3996 chars        <- read at the gesture, before any launch
+waiting for the screen we asked for           <- no early launch stealing the screen
+attempt ending without data                   <- the timeout, as designed
+screen reader staged 4251 chars               <- the early read, staged into the composer
+opening the last chat session, not a fresh draft
+```
+
+3,996 characters is the 4,000 cap doing its job. Three consecutive presses took the
+session-targeted launch branch and none took the fallback. The staged text landed in the
+conversation the user was already in, and nothing was auto-sent.
 
 Verify by reading the app's own store for the last-opened session id, then confirm from the device
 log that the launch took the session-targeted branch rather than the fallback.
