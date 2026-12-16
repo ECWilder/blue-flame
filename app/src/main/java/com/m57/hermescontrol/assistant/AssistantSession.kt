@@ -32,6 +32,9 @@ private const val TAG = "HermesAssistant"
  */
 private const val SHOW_WITH_ASSIST_SCREEN_CONTENT = 256
 
+/** `SHOW_SOURCE_ASSIST_GESTURE`. Literal for the same reason as the flag above. */
+private const val SHOW_SOURCE_ASSIST_GESTURE_FLAG = 4
+
 /** How long to wait for the assist callback before finishing the session anyway. */
 private const val NO_DATA_TIMEOUT_MS = 2_000L
 
@@ -103,6 +106,26 @@ class AssistantSession(
         @Volatile
         private var earlyScreenText: String? = null
 
+        /**
+         * True when this invocation came from the power-button long press.
+         *
+         * The two gestures are distinguishable — verified on device: the power hold carries
+         * `power_long_press_with_assistant_hint` plus a hardware input device id and a timestamp,
+         * while the swipe carries `triggered_by` instead. The bundle is the only place that
+         * difference lives, and process-wide because the session our own `show()` creates re-enters
+         * `onShow` with `flags=0` and an empty bundle, which would reset a per-instance value
+         * exactly where it is needed.
+         */
+        @Volatile
+        private var voiceGesture = false
+
+        /** The args key carried only by the power-button long press. */
+        private const val KEY_POWER_HOLD = "power_long_press_with_assistant_hint"
+
+        private fun noteGesture(args: Bundle?) {
+            voiceGesture = args?.containsKey(KEY_POWER_HOLD) == true
+        }
+
         private fun canRequestScreen(): Boolean =
             System.currentTimeMillis() - screenRequestedAtMs > SCREEN_REQUEST_DEBOUNCE_MS
 
@@ -165,6 +188,20 @@ class AssistantSession(
         // them has nowhere to put the hint except this bundle, so log the keys and any string values
         // before assuming they are identical. Recorded rather than guessed.
         CaptureReporter.report(context, "show probe: ${describeShow(args, showFlags)}")
+        // Which gesture this is decides where it goes: the power hold talks, the swipe only takes the
+        // screen. Only a gesture show (flag 4) carries a bundle worth reading; our own show() arrives
+        // with flags=0 and nothing in it, and must not overwrite what the gesture already said.
+        if (showFlags and SHOW_SOURCE_ASSIST_GESTURE_FLAG != 0) {
+            noteGesture(args)
+            CaptureReporter.report(
+                context,
+                if (voiceGesture) {
+                    "gesture: power hold -> voice panel"
+                } else {
+                    "gesture: swipe -> screen only, no microphone"
+                },
+            )
+        }
         if (showFlags and VoiceInteractionSession.SHOW_WITH_ASSIST == 0 && canRequestScreen()) {
             // The gesture-started request asked for NO assist data, and the framework answers that
             // by handing the session deliberate nulls: showLocked computes
@@ -394,7 +431,16 @@ class AssistantSession(
         if (launched) return
         launched = true
 
-        // The panel is the launch TARGET now: the gesture opens a voice UI, not a chat. The
+        if (!voiceGesture) {
+            // The quiet route, and the one she asked for from the swipe: take the screen, park it in
+            // the composer, open the chat. No microphone is touched on this path at all.
+            stageBlockForComposer()
+            launchChat()
+            CaptureReporter.report(context, "screen-only gesture: block parked, chat opened")
+            return
+        }
+
+        // The panel is the launch TARGET for the power hold: that gesture opens a voice UI, not a
         // session-targeted action and its extras still ride along unchanged — the panel reads the
         // session id out of them, and they are the same pair a notification reply uses.
         val sessionId = AuthManager.getLastOpenedSessionId()

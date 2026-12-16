@@ -258,6 +258,9 @@ class VoiceAssistantActivity : ComponentActivity() {
 
     private fun startListening() {
         if (sent || stage == VoicePanelStage.ERROR) return
+        // One recognizer, started once. A second start on a live engine comes back as
+        // ERROR_RECOGNIZER_BUSY (8), which is exactly what a duplicated panel launch produced.
+        if (micLive) stopListening()
         val active = recognizer ?: createRecognizer() ?: return
         transcript = ""
         errorMessage = null
@@ -394,6 +397,17 @@ class VoiceAssistantActivity : ComponentActivity() {
      */
     private fun handleRecognitionError(error: Int) {
         val silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+            // Transient: the engine was still finishing the previous request. Wait and try again
+            // rather than swapping engines or declaring failure. Seen on device when two launches
+            // raced for the microphone.
+            CaptureReporter.report(this, "recognizer busy, retrying")
+            scope.launch {
+                delay(RETRY_DELAY_MS * 2)
+                startListening()
+            }
+            return
+        }
         if (silent) {
             // Silence is not failure. She pauses mid-thought, and a person who pauses is still asking
             // a question, so the mic stays open and the attempt continues until she is done or she

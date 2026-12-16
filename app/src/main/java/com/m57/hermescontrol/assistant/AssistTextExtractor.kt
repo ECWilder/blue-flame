@@ -20,6 +20,16 @@ object AssistTextExtractor {
     /** Cap on extracted text. A dense page is thousands of characters; a prompt is not free. */
     const val MAX_CHARS = 4000
 
+    /** Phrases that mark a line as being about a one-time code. */
+    private val CODE_CONTEXT =
+        Regex(
+            "verification|one[- ]?time|\\botp\\b|passcode|security code|auth(?:entication)? code|code is",
+            RegexOption.IGNORE_CASE,
+        )
+
+    /** A short run of digits: the code itself. */
+    private val DIGIT_CODE = Regex("\\b\\d{4,8}\\b")
+
     fun extract(structure: AssistStructure?): String {
         if (structure == null) return ""
         val lines = ArrayList<String>()
@@ -66,7 +76,7 @@ object AssistTextExtractor {
         val out = StringBuilder()
         var previous: String? = null
         for (raw in lines) {
-            val line = raw.trim()
+            val line = redactCodes(raw.trim(), previous)
             if (line.isEmpty() || line == previous) continue
             val added = line.length + if (out.isEmpty()) 0 else 1
             if (out.length + added > maxChars) break
@@ -75,6 +85,25 @@ object AssistTextExtractor {
             previous = line
         }
         return out.toString()
+    }
+
+    /**
+     * Hide one-time codes.
+     *
+     * A screen read takes the whole screen, and the whole screen can hold a portal code, a bank code,
+     * or a two-factor code — none of which should end up quoted into a message. Redaction is
+     * deliberately narrow: a bare short number is only touched when this line or the line above it
+     * talks about a code, so counts and times are never mangled. The code itself usually sits on its
+     * own line, which is why the previous line counts as context.
+     */
+    private fun redactCodes(
+        line: String,
+        previous: String?,
+    ): String {
+        if (line.isEmpty()) return line
+        val hasContext = CODE_CONTEXT.containsMatchIn(line) || CODE_CONTEXT.containsMatchIn(previous.orEmpty())
+        if (!hasContext) return line
+        return DIGIT_CODE.replace(line) { match -> "•".repeat(match.value.length) }
     }
 
     /**
