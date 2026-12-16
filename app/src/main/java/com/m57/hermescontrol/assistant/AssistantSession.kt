@@ -160,6 +160,11 @@ class AssistantSession(
         super.onShow(args, showFlags)
         Log.i(TAG, "assistant session shown flags=$showFlags")
         CaptureReporter.report(context, "session shown, flags=$showFlags")
+        // Gesture probe. Whether the home hold and the corner swipe can be told apart is an open
+        // question: both have arrived as SHOW_SOURCE_ASSIST_GESTURE (4). An OEM that distinguishes
+        // them has nowhere to put the hint except this bundle, so log the keys and any string values
+        // before assuming they are identical. Recorded rather than guessed.
+        CaptureReporter.report(context, "show probe: ${describeShow(args, showFlags)}")
         if (showFlags and VoiceInteractionSession.SHOW_WITH_ASSIST == 0 && canRequestScreen()) {
             // The gesture-started request asked for NO assist data, and the framework answers that
             // by handing the session deliberate nulls: showLocked computes
@@ -203,6 +208,40 @@ class AssistantSession(
         }
         launchHermes()
         armTimeout()
+    }
+
+    /**
+     * Names the show flags and dumps the args bundle, for the gesture probe.
+     *
+     * Flag values are written as literals rather than named constants: the `SHOW_SOURCE_*` family is
+     * partly `@SystemApi`, and a literal that compiles is worth more than a name that might not.
+     * Bundle values are included only when they are short strings — an OEM gesture hint would be one,
+     * and a structure-sized bundle would flood the log.
+     */
+    private fun describeShow(
+        args: Bundle?,
+        showFlags: Int,
+    ): String {
+        val names = ArrayList<String>()
+        if (showFlags and 1 != 0) names.add("APPLICATION")
+        if (showFlags and 2 != 0) names.add("ACTIVITY")
+        if (showFlags and 4 != 0) names.add("ASSIST_GESTURE")
+        if (showFlags and 8 != 0) names.add("AUTOMOTIVE")
+        if (showFlags and 16 != 0) names.add("NOTIFICATION")
+        if (showFlags and 32 != 0) names.add("PUSH_TO_TALK")
+        if (showFlags and SHOW_WITH_ASSIST_SCREEN_CONTENT != 0) names.add("SCREEN_CONTENT")
+        val keys = args?.keySet()?.sorted()?.joinToString(",") ?: "none"
+        val values =
+            args
+                ?.keySet()
+                ?.sorted()
+                ?.mapNotNull { key ->
+                    (args.get(key) as? String)?.takeIf { it.length <= 48 }?.let { "$key=$it" }
+                }?.take(4)
+                ?.joinToString(" ")
+                .orEmpty()
+        val named = if (names.isEmpty()) "none-known" else names.joinToString("+")
+        return "flags=$showFlags [$named] args=[$keys]" + if (values.isEmpty()) "" else " values{$values}"
     }
 
     private fun armTimeout() {

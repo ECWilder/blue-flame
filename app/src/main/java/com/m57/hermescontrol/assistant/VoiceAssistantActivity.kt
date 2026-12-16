@@ -101,10 +101,14 @@ class VoiceAssistantActivity : ComponentActivity() {
         /** How long the panel waits for the answer before saying it did not come. */
         private const val REPLY_TIMEOUT_MS = 120_000L
 
-        /** Restarts after ERROR_NO_MATCH / ERROR_SPEECH_TIMEOUT before giving up. */
-        private const val MAX_LISTEN_RETRIES = 2
-
+        /**
+         * Silence restarts listening indefinitely rather than giving up, so there is no retry cap:
+         * only a real engine error, Cancel, or leaving the panel ends an attempt.
+         */
         private const val RETRY_DELAY_MS = 400L
+
+        /** Longer pause between restarts once silence has repeated a few times. */
+        private const val LONG_WAIT_MS = 1_500L
 
         /** One request object for every utterance, so a second answer replaces the first. */
         private const val SPEECH_REQUEST_ID = "assistant-voice"
@@ -310,6 +314,12 @@ class VoiceAssistantActivity : ComponentActivity() {
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            // Patience. The engine's default end-of-speech silence is short enough that a person
+            // pausing to think reads as finished, and she talks while thinking. These are hints, not
+            // guarantees, which is exactly why silence also restarts listening below.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 4_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 8_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 2_000L)
         }
 
     private fun stopListening() {
@@ -384,11 +394,15 @@ class VoiceAssistantActivity : ComponentActivity() {
      */
     private fun handleRecognitionError(error: Int) {
         val silent = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-        if (silent && listenRetries < MAX_LISTEN_RETRIES) {
+        if (silent) {
+            // Silence is not failure. She pauses mid-thought, and a person who pauses is still asking
+            // a question, so the mic stays open and the attempt continues until she is done or she
+            // cancels it.
             listenRetries += 1
-            CaptureReporter.report(this, "nothing heard (error $error), listening again")
+            val wait = if (listenRetries <= 3) RETRY_DELAY_MS else LONG_WAIT_MS
+            CaptureReporter.report(this, "nothing heard (error $error), listening again ($listenRetries)")
             scope.launch {
-                delay(RETRY_DELAY_MS)
+                delay(wait)
                 startListening()
             }
             return
@@ -640,7 +654,15 @@ class VoiceAssistantActivity : ComponentActivity() {
                 // abandonable — and it must be the send coroutine that dies, not just the beat.
                 pendingReply = null
                 sendJob?.cancel()
-                fail(getString(R.string.assistant_voice_cancelled))
+                fail(
+                    getString(
+                        if (sent) {
+                            R.string.assistant_voice_stopped_after_send
+                        } else {
+                            R.string.assistant_voice_cancelled
+                        },
+                    ),
+                )
             }
 
             else -> Unit

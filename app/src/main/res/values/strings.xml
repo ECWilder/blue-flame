@@ -2854,4 +2854,5 @@
     <string name="assistant_voice_send_failed">Could not send the question</string>
     <string name="assistant_voice_no_reply">No answer came back in time</string>
     <string name="assistant_voice_cancelled">Stopped before sending</string>
+    <string name="assistant_voice_stopped_after_send">Stopped. The question had already been sent, so the answer will still arrive in the chat</string>
 </resources>
