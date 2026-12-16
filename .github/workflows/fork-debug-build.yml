@@ -41,9 +41,10 @@ jobs:
         run: chmod +x gradlew
 
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug \
-          -PversionName="$(cat release-version.txt)-nar.${GITHUB_RUN_NUMBER}" \
-          -PversionCode="$(( $(cat release-version.txt | tr -d '.' | cut -c1-5) * 10 + ${GITHUB_RUN_NUMBER} ))"
+        run: |
+          ./gradlew :app:assembleDebug \
+            -PversionName="$(cat release-version.txt)-nar.${GITHUB_RUN_NUMBER}" \
+            -PversionCode="$(( $(cat release-version.txt | tr -d .) * 10 + ${GITHUB_RUN_NUMBER} ))"
 
       - name: Verify APK exists
         run: |
