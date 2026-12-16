@@ -99,7 +99,7 @@ internal fun AboutSection(
 
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = "https://github.com/Hy4ri/hermes-mobile",
+            text = "https://github.com/Septa-Serpenta-Seraph/hermes-mobile",
             style =
                 MaterialTheme.typography.bodySmall.copy(
                     color = MaterialTheme.colorScheme.primary,

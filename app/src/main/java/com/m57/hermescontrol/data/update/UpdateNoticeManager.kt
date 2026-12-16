@@ -37,7 +37,10 @@ object UpdateNoticeManager {
      * disabled in debug builds (BuildConfig.DEBUG) so daily dev builds never
      * hit the GitHub API or nag about updates. Tests flip this to true.
      */
-    var enabled: Boolean = !BuildConfig.DEBUG
+          // Fork change: upstream disables this in debug builds so *their* dev builds never
+      // hit the GitHub API. Ours points at our own fork's releases, and in-app updates
+      // are how Adora gets new builds, so it stays on in every build type.
+      var enabled: Boolean = true
         internal set
 
     /** Avoid duplicate foreground checks in one process; a cold launch always rechecks. */
