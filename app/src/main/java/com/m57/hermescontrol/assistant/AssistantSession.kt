@@ -12,6 +12,8 @@ import android.service.voice.VoiceInteractionSession
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.m57.hermescontrol.MainActivity
+import com.m57.hermescontrol.data.local.AuthManager
+import com.m57.hermescontrol.notification.NotificationReplyReceiver
 import com.m57.hermescontrol.share.IncomingShare
 import com.m57.hermescontrol.share.ShareInbox
 
@@ -317,6 +319,21 @@ class AssistantSession(
         val intent =
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        // Land in the conversation the person was last in rather than a fresh draft.
+        //
+        // "Restore Last Session" does not cover this launch: it applies to a cold start, and
+        // FLAG_ACTIVITY_CLEAR_TOP re-enters the running app through onNewIntent instead. The app
+        // already has the right path — the action a notification tap uses, which routes through
+        // NavigationController.openChatSessionFromNotification on both onCreate and onNewIntent — so
+        // we borrow it rather than inventing one. The unscoped variant needs only the session id.
+        val sessionId = AuthManager.getLastOpenedSessionId()
+        if (sessionId.isNullOrBlank()) {
+            CaptureReporter.report(context, "no last session recorded; opening a fresh chat")
+        } else {
+            intent.action = MainActivity.ACTION_OPEN_CHAT_FROM_NOTIFICATION
+            intent.putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
+            CaptureReporter.report(context, "opening the last chat session, not a fresh draft")
+        }
         context.startActivity(intent)
     }
 
