@@ -14,6 +14,8 @@ import androidx.annotation.RequiresApi
 import com.m57.hermescontrol.MainActivity
 import com.m57.hermescontrol.data.local.AuthManager
 import com.m57.hermescontrol.notification.NotificationReplyReceiver
+import com.m57.hermescontrol.notification.ReplyNotificationTracker
+import com.m57.hermescontrol.notification.replyNotificationScopeId
 import com.m57.hermescontrol.share.IncomingShare
 import com.m57.hermescontrol.share.ShareInbox
 
@@ -89,6 +91,17 @@ class AssistantSession(
         private var screenRequestedAtMs = 0L
         private const val SCREEN_REQUEST_DEBOUNCE_MS = 15_000L
 
+        /**
+         * The screen as it looked when the gesture arrived, read before this app can cover it.
+         *
+         * The launch is held until the assist data arrives, but the session our own `show()` creates
+         * re-enters `onShow` with `flags=0`, and a read taken at the timeout then photographs Hermes'
+         * own window instead of hers. Process-wide because that second session is a different
+         * instance, and consumed once so a stale screen can never be reused.
+         */
+        @Volatile
+        private var earlyScreenText: String? = null
+
         private fun canRequestScreen(): Boolean =
             System.currentTimeMillis() - screenRequestedAtMs > SCREEN_REQUEST_DEBOUNCE_MS
 
@@ -151,6 +164,9 @@ class AssistantSession(
             //    screen is still the top activity rather than our own. The request is dispatched with
             //    `checkActivityIsTop` for the focused activity, so launching first would have it
             //    refused.
+            // Read the screen NOW, while her app is still the foreground window. Everything below
+            // races with our own launch, and this is the only moment that cannot lose that race.
+            earlyScreenText = ScreenReaderService.snapshotOrNull()
             requestedData = true
             markScreenRequested()
             waitingReason = "asked for the screen, still waiting"
@@ -164,7 +180,17 @@ class AssistantSession(
             armTimeout()
             return
         }
-        // Data is already on its way (or we asked for it): open the app and wait for the callback.
+        // A session created by our own show() re-enters here with flags=0. Launching now would cover
+        // the screen before the request we are waiting on is even dispatched (it is checked against
+        // the top activity), and the late read would then only see this app. So wait for the answer:
+        // the timeout is what opens the app when nothing comes back.
+        val weAskedForIt = requestedData || !canRequestScreen()
+        if (weAskedForIt) {
+            waitingReason = "waiting for the screen we asked for"
+            CaptureReporter.report(context, "waiting for the screen we asked for")
+            armTimeout()
+            return
+        }
         launchHermes()
         armTimeout()
     }
@@ -278,7 +304,10 @@ class AssistantSession(
             CaptureReporter.report(context, "screen reader not enabled; nothing to read")
             return false
         }
-        val text = ScreenReaderService.snapshotOrNull() ?: return false
+        // Prefer what was read at the gesture: by now this app may be the foreground window, and a
+        // fresh read would return our own conversation rather than hers.
+        val text = earlyScreenText ?: ScreenReaderService.snapshotOrNull() ?: return false
+        earlyScreenText = null
         if (text.isBlank()) return false
         val block = AssistTextExtractor.asPromptBlock(screenText = text, sourcePackage = null)
         if (block.isBlank()) return false
@@ -327,11 +356,18 @@ class AssistantSession(
         // NavigationController.openChatSessionFromNotification on both onCreate and onNewIntent — so
         // we borrow it rather than inventing one. The unscoped variant needs only the session id.
         val sessionId = AuthManager.getLastOpenedSessionId()
-        if (sessionId.isNullOrBlank()) {
-            CaptureReporter.report(context, "no last session recorded; opening a fresh chat")
+        val scope = replyNotificationScopeId()
+        if (sessionId.isNullOrBlank() || scope.isNullOrBlank()) {
+            CaptureReporter.report(context, "no last session/scope recorded; opening a fresh chat")
         } else {
-            intent.action = MainActivity.ACTION_OPEN_CHAT_FROM_NOTIFICATION
+            // The SCOPED variant, not the plain one. Both end at
+            // NavigationController.openChatSessionFromNotification, but only this one waits for
+            // AuthManager to reach Ready before navigating — the plain one fires immediately and its
+            // navigation is dropped while the app is still starting, which lands her on a fresh draft
+            // even though the session id was correct.
+            intent.action = MainActivity.ACTION_OPEN_SCOPED_CHAT_FROM_NOTIFICATION
             intent.putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
+            intent.putExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID, scope)
             CaptureReporter.report(context, "opening the last chat session, not a fresh draft")
         }
         context.startActivity(intent)
