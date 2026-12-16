@@ -23,6 +23,77 @@ Two packages, side by side.
 
 ## Built and available (not yet installed)
 
+### Assistant capture, build b4 — 2026-12-15 (STAGED + VERIFIED, awaiting an install test)
+
+Three faults stacked, each invisible under the one before it. Full write-up:
+`references/apk-verification-pitfalls.md`.
+
+| # | fault | evidence | fix |
+|---|---|---|---|
+| 1 | `onShow` launched the app **and** `finish()`; Android delivers the structure after `onShow`, and `finish` nulls the session so every callback was dropped at `if (mSession == null) return;` | capture unreachable, no exception | launch in `onShow`, finish in the callback, 2 s fallback timer |
+| 2 | the gesture's show request carried **no `SHOW_WITH_ASSIST`** (`flags=4` only), so the framework called `doHandleAssistWithoutData` and handed over deliberate nulls | on-device toasts: `session shown, flags=4` then `got=false windows=0` | the session requests it itself: `show(Bundle(), SHOW_WITH_ASSIST)` |
+| 3 | the capture path logged nothing, so every failure looked identical | — | `CaptureReporter`: toast + notification, later also parked in the composer |
+
+- **Build b4** = fault 2's fix plus a `[b4]` stamp on every report and failure text parked in the
+  composer via `ShareInbox` (toasts die in 3 s, and the notification tray keeps only the newest, so
+  neither survives as evidence). Commit `134a4bc8`.
+- **Runs:** fork-build `49664167354` success; CI `49664171973` success, all jobs green.
+- **APK:** 49,660,522 bytes, sha256 `1e159a35712fadd0…`, staged at
+  `/tmp/apk-serve/hermes-dev-b4.apk` and served over the tailnet (no wifi, no adb).
+- **Verified in `classes16.dex`:** `assistant capture `, `gesture requested no screen data`,
+  `no assist callback within`.
+- **Device facts that constrain this:** the assistant role holder is **`com.m57.hermescontrol.dev`**
+  (our fork), and `Use screen and app data` is **ON** and names Hermes Dev specifically — so the
+  user-side gate is open and the remaining gate is the show-request flags.
+- **Open question this build answers:** whether the installed APK ever actually replaces the previous
+  one. Every build so far reports the same `1.0-dev-dev`, so the `[b4]` stamp is the only way to tell
+  a fresh install from a stale one.
+- **Superseded:** `hermes-dev-115afc7f.apk`, `hermes-dev-diag.apk`, `hermes-dev-screen.apk` (all still
+  on the server; only b4 should be installed).
+
+### Assistant capture lifecycle fix — 2026-12-15 (BUILT + DEX-VERIFIED, staged, not installed)
+
+- **The bug:** `onShow()` launched the app and called `finish()`, and Android delivers the
+  `AssistStructure` *after* `onShow` returns. `finish` nulls the server-side session, so every later
+  assist callback was dropped at `if (mSession == null) return;` — the capture was unreachable. No
+  exception, no log, just the app opening with an empty composer.
+- **The fix:** `onShow` launches and waits; captures happen in the callbacks that carry the structure;
+  a 1.5 s fallback finishes a session that receives nothing. `setUiEnabled(false)` in
+  `onPrepareShow` (the documented place — NOT the constructor, and NOT `hide()`, which cancels the
+  assist request being waited on). `AssistState` filtered on `isFocused` (Q+ delivers one per
+  activity) with the skip logged, so a filtered-out window can't be mistaken for a capture that ran
+  and found nothing.
+- **Commit:** `115afc7f`, pushed to `origin` and the `build` mirror.
+- **Build:** run `49650323453` `Fork Debug Build` → **success**.
+- **CI:** run `49650330183` → **success**, every job green including `ktlint — Code Style` (the seven
+  `function-signature` violations from `49646361394` are fixed in `a6bbb411`) and
+  `Unit & Integration Tests`.
+- **APK:** `app-debug.apk`, 49,660,522 bytes, identity probes OK, staged at
+  `/tmp/apk-fixed-115afc7f/hermes-mobile-fork-debug/app-debug.apk`.
+- **Verified IN the binary** (`classes16.dex`): `AssistTextExtractor`, `AssistantSession`, and all
+  five lifecycle strings — `no assist callback within`, `assist state not focused`,
+  `assist structure transfer failed`, `capture staged`, `assistant session shown flags=`.
+- **This build is both instrumented and fixed on purpose**, so one install answers it either way: on
+  success the composer fills with the captured screen; on failure the log still says which callback
+  fired and whether a structure arrived.
+- **Install blocked on:** wireless debugging off + port re-read from Developer options.
+
+### Assistant capture instrumentation — 2026-12-15 (BUILT + DEX-VERIFIED, not installed yet)
+
+- **Why:** both triggers (corner swipe, power button) opened the app with an empty composer, and the
+  installed build logs **nothing** on the capture path, so "the structure never arrived", "the screen
+  was blank", and "it threw" were indistinguishable. That silence was the actual blocker.
+- **Change:** `onShow` logs; each `onHandleAssist` overload logs which callback it was; the extractor
+  result logs `gotStructure`/`windows`/`chars`; a successful stage logs its length. `captureScreen` is
+  wrapped in try/catch that logs loudly, so a throw can no longer take the session down silently.
+- **Built from:** `main` at `493a9d23`. Run `49644417709`, `Fork Debug Build`, conclusion `success`.
+- **APK:** `app-debug.apk`, 49,644,138 bytes, identity probes OK, staged at
+  `/tmp/apk-instr-493a9d23/hermes-mobile-fork-debug/app-debug.apk`.
+- **Instrumentation verified IN the binary**, not just in the tree — these strings are present in
+  `classes16.dex`: `assistant session shown`, `capture staged`, `gotStructure=`, `HermesAssistant`.
+- **Install blocked on:** wireless debugging being off (port `:34905` refused, bridge `:8765` down after
+  she left with the phone). Needs the port re-read from Developer options.
+
 ### Assistant screen-capture — 2026-12-15 (BUILT, DEX-VERIFIED, INSTALLED as `.dev`)
 
 - **What it adds:** the invoked-from screen now travels with the question. Android hands an
@@ -189,6 +260,32 @@ Two packages, side by side.
 
 - Built from `b1924494`, run `46358044056`, 46,491,853 bytes, verified HTTP 200.
   Kept for rollback.
+
+### Assistant screen capture, builds b6 → b8 — 2026-12-15 (installed on the test device)
+
+The assist API never delivers screen content on this OEM. The gesture's show request carries no
+`SHOW_WITH_ASSIST`, and the session's own request (`SHOW_WITH_ASSIST`, then that plus
+`SHOW_WITH_ASSIST_STRUCTURE_SCREEN_CONTENT` = 256) is accepted and answered with an **empty band**
+in about 5 ms, with no error: the OEM's own screen-recognition service claims the content first and
+the platform allows only one voice-interaction service at a time. Not fixable from inside an app.
+Full write-up, including the accessibility route that does work:
+[`docs/assistant-screen-capture.md`](docs/assistant-screen-capture.md).
+
+| build | commit | change | verified in the APK |
+|---|---|---|---|
+| b6 | `41122f59` | request screen CONTENT (`SHOW_WITH_ASSIST or 256`); press-loop debounce (one press: 865 `session shown` lines before, 12 across three presses after) | `empty band, still waiting` in `classes16.dex` |
+| b7 | `5692acca` | `ScreenReaderService`: an accessibility reader used once, as a last resort, before this app's activity is brought forward | `screen reader staged` in `classes16.dex` |
+| b8 | `44c6aa49` | name the last session on launch (`ACTION_OPEN_CHAT_FROM_NOTIFICATION` + `EXTRA_SESSION_ID`) so capture lands in the conversation the person was in, not a fresh draft | `opening the last chat session` in `classes16.dex` |
+
+- **Captured on device:** `screen reader: 25 lines -> 869 chars`, staged as a 968-char block in the
+  composer. The reader is the working path; the assist path is abandoned on this OEM.
+- **Both user-side prerequisites, in order:** allow restricted settings
+  (`Settings → App Management → <app> → ⋮ → Allow restricted settings`), then enable the service
+  (`Settings → Accessibility → Downloaded apps`).
+- **Builds:** fork-build `49676642616` (b6), `49677943595` (b7), `49681251886` (b8), all success.
+- **Verification note:** `cmd accessibility list services` does not exist on this OEM
+  (`Unknown command: list`), so an empty grep over it is a false negative. Use
+  `settings get secure enabled_accessibility_services` and `dumpsys accessibility`.
 
 ## Install caveats
 
