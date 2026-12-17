@@ -170,7 +170,10 @@ class ChatVoiceLiveDelegate(
             engineOverride
                 ?: statusSnapshot?.activeLiveEngine
                 ?: return
-        if (!engine.isLiveEngine) return
+        // isCallable, not isLiveEngine: chained is served by our own gateway and needs no vendor
+        // credential. The vendor session request lives inside the vendor transports, so letting
+        // chained through here starts a call with nothing else to satisfy.
+        if (!engine.isCallable) return
 
         val engineStatus = statusSnapshot?.statusOf(engine)
         val audioRouter =

@@ -40,6 +40,17 @@ enum class VoiceLiveMode(
     val isLiveEngine: Boolean
         get() = this == GPT_LIVE || this == GROK_LIVE || this == GEMINI_LIVE || this == ELEVENLABS_LIVE
 
+    /**
+     * A mode the composer may offer as a live call.
+     *
+     * `chained` qualifies even though it is not a vendor engine: our own gateway does the
+     * listening (transcribe) and the speaking (azelma on the local GPU), so it needs no vendor
+     * credential to be ready. Keeping this separate from [isLiveEngine] matters — the vendor
+     * session request rejects anything that is not a live engine, and must keep doing so.
+     */
+    val isCallable: Boolean
+        get() = isLiveEngine || this == CHAINED
+
     companion object {
         val LIVE_ENGINES: List<VoiceLiveMode> = listOf(GPT_LIVE, GROK_LIVE, GEMINI_LIVE, ELEVENLABS_LIVE)
 
@@ -108,6 +119,10 @@ data class VoiceLiveStatusResponse(
     val activeLiveEngine: VoiceLiveMode?
         get() {
             val resolved = resolvedMode
+            // Chained is served by our own gateway speech path, so it is callable whenever the app
+            // is connected at all. It has no vendor credential to check, which is exactly why the
+            // old gate hid the button on it.
+            if (resolved == VoiceLiveMode.CHAINED) return resolved
             if (!resolved.isLiveEngine) return null
             val engineStatus = engines[resolved.wire] ?: return resolved.takeIf { available }
             return resolved.takeIf { engineStatus.available }

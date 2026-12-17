@@ -21,6 +21,16 @@ import java.util.Base64
 const val VOICE_NOTE_MIME_TYPE = "audio/mp4"
 
 /**
+ * MIME type the live-call transport sends: raw 16-bit PCM in a WAV container.
+ *
+ * The live capture path is streaming and has no AAC encoder, so it writes a WAV header onto the
+ * PCM it already has. Verified against the gateway on 2026-12-17: a WAV POSTed to
+ * `/api/audio/transcribe` with `mime_type: audio/wav` came back a perfect transcript, so no
+ * on-device encoding step is needed.
+ */
+const val LIVE_CALL_MIME_TYPE = "audio/wav"
+
+/**
  * Transcribes a recorded voice note through the dashboard's server-side
  * transcription endpoint (`POST /api/audio/transcribe`).
  *
@@ -29,6 +39,9 @@ const val VOICE_NOTE_MIME_TYPE = "audio/mp4"
  * (the request is profile-scoped by ProfileScopeInterceptor, matching the
  * desktop's `...profileScoped()` on this route), so the transcript matches
  * the rest of Hermes instead of the phone's on-device recognizer.
+ *
+ * [mimeType] exists because the live-call transport supplies WAV while the recorder supplies
+ * MP4/AAC; it defaults to the recorder's type so no existing caller changes.
  *
  * Two contracts differ from a plain REST call (review, PR #1250):
  *  - [serviceProvider] resolves the Retrofit service at CALL time, so a
@@ -49,7 +62,10 @@ open class VoiceNoteRepository(
         ApiClient.transcriptionService(timeoutMs)
     },
 ) {
-    open suspend fun transcribe(file: File): NetworkResult<String> {
+    open suspend fun transcribe(
+        file: File,
+        mimeType: String = VOICE_NOTE_MIME_TYPE,
+    ): NetworkResult<String> {
         val encoded =
             try {
                 file.readBytes()
@@ -61,9 +77,9 @@ open class VoiceNoteRepository(
                     NetworkError.Unknown("Failed to read the voice note: ${e.message}", e),
                 )
             }
-        val dataUrl = "data:$VOICE_NOTE_MIME_TYPE;base64," + Base64.getEncoder().encodeToString(encoded)
+        val dataUrl = "data:$mimeType;base64," + Base64.getEncoder().encodeToString(encoded)
         val service = serviceProvider(transcriptionTimeoutMs(dataUrl))
-        val result = requestTranscription(service, dataUrl)
+        val result = requestTranscription(service, dataUrl, mimeType)
         // One bounded re-attempt, and only for connection-never-established
         // failures — the one class where the request provably never reached
         // the server, so no provider work is duplicated (device follow-up,
@@ -71,7 +87,7 @@ open class VoiceNoteRepository(
         val finalResult =
             if (result is NetworkResult.Failure && isConnectNeverEstablished(result.error)) {
                 delay(CONNECT_RETRY_DELAY_MS)
-                requestTranscription(service, dataUrl)
+                requestTranscription(service, dataUrl, mimeType)
             } else {
                 result
             }
@@ -94,10 +110,11 @@ open class VoiceNoteRepository(
     private suspend fun requestTranscription(
         service: HermesApiService,
         dataUrl: String,
+        mimeType: String,
     ): NetworkResult<AudioTranscriptionResponse> =
         safeApiCall(retries = 0) {
             service.transcribeAudio(
-                AudioTranscriptionRequest(dataUrl = dataUrl, mimeType = VOICE_NOTE_MIME_TYPE),
+                AudioTranscriptionRequest(dataUrl = dataUrl, mimeType = mimeType),
             )
         }
 

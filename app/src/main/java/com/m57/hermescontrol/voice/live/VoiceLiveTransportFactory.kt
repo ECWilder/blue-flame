@@ -68,8 +68,17 @@ class DefaultVoiceLiveTransportFactory(
                 )
             }
 
+            VoiceLiveMode.CHAINED -> {
+                // Served by our own gateway: transcribe in, azelma out. No vendor, no billing.
+                ChainedLiveTransport(
+                    scope = scope,
+                    handlers = handlers,
+                    audioEngine = audioEngineFactory(),
+                    coroutineScope = coroutineScope,
+                )
+            }
+
             VoiceLiveMode.AUTO,
-            VoiceLiveMode.CHAINED,
             -> {
                 throw IllegalArgumentException("Cannot instantiate live transport for non-engine mode: $engine")
             }
