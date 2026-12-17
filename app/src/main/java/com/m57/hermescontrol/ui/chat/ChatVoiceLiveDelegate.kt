@@ -190,6 +190,13 @@ class ChatVoiceLiveDelegate(
             return
         }
 
+        // A hands-free conversation should come out of the speaker. EARPIECE is the platform's
+        // default for a "call", and with the phone on a table that means silence: verified on the
+        // device, where the greeting played a full 3.6 s into AUDIO_DEVICE_OUT_EARPIECE at volume
+        // 1.0 and was simply inaudible. Chained mode is a conversation, not a phone call.
+        if (engine == VoiceLiveMode.CHAINED) {
+            audioRouter.selectRoute(com.m57.hermescontrol.voice.audio.CallAudioRoute.SPEAKER)
+        }
         activeAudioRouter = audioRouter
         activeCallScope = scope
         delegatedThrough = null

@@ -12,10 +12,14 @@ import java.nio.ByteOrder
  */
 internal object WavWriter {
     private const val HEADER_BYTES = 44
-    private const val RIFF = 0x52494646 // "RIFF"
-    private const val WAVE = 0x57415645 // "WAVE"
-    private const val FMT = 0x666D7420 // "fmt "
-    private const val DATA = 0x64617461 // "data"
+
+    // Written as literal BYTES, never as integers. Building this header with putInt(0x52494646) on a
+    // little-endian buffer writes "FFIR": every tag came out byte-reversed and the gateway rejected
+    // the file with ffmpeg's AVERROR_INVALIDDATA. Byte arrays make the mistake impossible.
+    private val RIFF = byteArrayOf('R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte())
+    private val WAVE = byteArrayOf('W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte())
+    private val FMT = byteArrayOf('f'.code.toByte(), 'm'.code.toByte(), 't'.code.toByte(), ' '.code.toByte())
+    private val DATA = byteArrayOf('d'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte())
 
     /** Canonical PCM WAV around [pcm], which must be 16-bit little-endian mono at [sampleRate]. */
     fun pcm16Mono(
@@ -29,22 +33,25 @@ internal object WavWriter {
                 .allocate(HEADER_BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .apply {
-                    putInt(RIFF)
+                    put(RIFF)
                     putInt(HEADER_BYTES - 8 + pcm.size) // RIFF chunk size
-                    putInt(WAVE)
-                    putInt(FMT)
+                    put(WAVE)
+                    put(FMT)
                     putInt(16) // PCM fmt chunk size
-                    putShort(1) // format: PCM
-                    putShort(1) // channels: mono
+                    putShort(FORMAT_PCM.toShort())
+                    putShort(CHANNELS_MONO.toShort())
                     putInt(sampleRate)
                     putInt(byteRate)
                     putShort(BYTES_PER_SAMPLE.toShort()) // block align
-                    putShort(16) // bits per sample
-                    putInt(DATA)
+                    putShort(BITS_PER_SAMPLE.toShort())
+                    put(DATA)
                     putInt(pcm.size)
                 }.array()
         return header + pcm
     }
 
+    private const val FORMAT_PCM = 1
+    private const val CHANNELS_MONO = 1
+    private const val BITS_PER_SAMPLE = 16
     private const val BYTES_PER_SAMPLE = 2
 }
