@@ -48,6 +48,9 @@ internal class ChainedLiveTransport(
     private val minSpeechMs: Int = 250,
     private val frameMs: Int = 20,
     private val bargeInLevel: Float = 0.06f,
+    /** Frames above [bargeInLevel] before barge-in fires. One frame is not enough — a cough, a door,
+     *  or the tail of our own echo would otherwise cut a reply off mid-sentence. */
+    private val bargeInFrames: Int = 8,
     private val greeting: String? = DEFAULT_GREETING,
 ) : VoiceLiveTransport {
     override var connected: Boolean = false
@@ -67,6 +70,8 @@ internal class ChainedLiveTransport(
 
     private var speaking = false
     private var speechJob: Job? = null
+    /** Consecutive frames over [bargeInLevel] while speaking; resets on any quiet frame. */
+    private var bargeInRun = 0
     private var turn = 0
 
     // Diagnostics: what the mic actually delivered, reported once a second.
@@ -125,19 +130,28 @@ internal class ChainedLiveTransport(
         reportIfDue()
 
         if (speaking) {
-            // Barge-in: the engine has hardware echo cancellation, so our own voice does not come
-            // back through the mic and a level this high is genuinely the user.
+            // Barge-in must be SUSTAINED. A single frame over the bar used to cut speech dead, so a
+            // cough, a door, or our own echo leaking past the AEC ended the message mid-sentence.
+            // Requiring a run of frames (~160 ms at 20 ms/frame) costs almost nothing in
+            // responsiveness and removes the false trips entirely.
             if (level >= bargeInLevel) {
-                Log.i(TAG, "barge-in at $level")
-                audioEngine.flushPlayback()
-                speechJob?.cancel()
-                speechJob = null
-                speaking = false
-                handlers.onSpeakingChange(false)
-                handlers.onUserSpeaking(true)
+                bargeInRun++
+                if (bargeInRun >= bargeInFrames) {
+                    Log.i(TAG, "barge-in after $bargeInRun frames at $level")
+                    bargeInRun = 0
+                    audioEngine.flushPlayback()
+                    speechJob?.cancel()
+                    speechJob = null
+                    speaking = false
+                    handlers.onSpeakingChange(false)
+                    handlers.onUserSpeaking(true)
+                }
+            } else {
+                bargeInRun = 0
             }
             return
         }
+        bargeInRun = 0
 
         assembler.accept(level)
         when (assembler.poll()) {
@@ -261,16 +275,40 @@ internal class ChainedLiveTransport(
             }
     }
 
-    /** A status note is worth hearing on a call; the delegate calls this once per task. */
+    /** A status note is worth hearing on a call, but must not cut off a reply already playing. */
     override fun think(
         delegationId: String?,
         content: String,
-    ) = speak(delegationId, content)
+    ) {
+        val text = content.trim()
+        if (text.isEmpty()) return
+        if (speaking) {
+            Log.i(TAG, "think note dropped while speaking: ${text.take(60)}")
+            return
+        }
+        speak(delegationId, text)
+    }
 
+    /**
+     * Progress notes are subordinate chatter and must NEVER cancel a reply in flight.
+     *
+     * speak() cancels the current speech job, so routing notes through it meant a "still working"
+     * line arriving mid-sentence cut the answer off and replaced it with the note. That is the
+     * "it stops reading before the end" bug. Notes now either play after the current sentence or
+     * are dropped, and the reply is left alone.
+     */
     override fun progress(
         delegationId: String?,
         note: String?,
-    ): Unit = note?.let { speak(delegationId, it) } ?: Unit
+    ) {
+        val text = note?.trim().orEmpty()
+        if (text.isEmpty()) return
+        if (speaking) {
+            Log.i(TAG, "progress note dropped while speaking: ${text.take(60)}")
+            return
+        }
+        speak(delegationId, text)
+    }
 
     /** The answer was too long to read out: say the tail of it and let the chat hold the rest. */
     override fun wrapUp(
