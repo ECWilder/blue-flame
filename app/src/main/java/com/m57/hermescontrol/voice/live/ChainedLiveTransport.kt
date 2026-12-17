@@ -1,5 +1,6 @@
 package com.m57.hermescontrol.voice.live
 
+import android.util.Log
 import com.m57.hermescontrol.data.local.DataScope
 import com.m57.hermescontrol.data.model.VoiceLiveHistoryMessage
 import com.m57.hermescontrol.data.remote.NetworkResult
@@ -24,6 +25,12 @@ import java.io.File
  * goes over the gateway's speech socket, so the voice is the local one (azelma on the GPU) rather
  * than a vendor's, and nothing is billed per minute.
  *
+ * Every stage logs under [TAG]. The first real test of this class returned total silence and there
+ * was no way to tell "never started" from "heard nothing" from "transcribed nothing" from "spoke
+ * nothing" — five stages, zero instrumentation. The callbacks are also wrapped: they run on the
+ * capture thread, and an exception escaping one of them kills the audio loop while `AudioRecord`
+ * still reports RECORDING, which looks exactly like a working call with a quiet room.
+ *
  * Internal on purpose: the `SpeechStreamFrame` it consumes is an internal type, and a public class
  * cannot expose it in a signature.
  */
@@ -41,6 +48,7 @@ internal class ChainedLiveTransport(
     private val minSpeechMs: Int = 250,
     private val frameMs: Int = 20,
     private val bargeInLevel: Float = 0.18f,
+    private val greeting: String? = DEFAULT_GREETING,
 ) : VoiceLiveTransport {
     override var connected: Boolean = false
         private set
@@ -61,28 +69,66 @@ internal class ChainedLiveTransport(
     private var speechJob: Job? = null
     private var turn = 0
 
+    // Diagnostics: what the mic actually delivered, reported once a second.
+    private var chunkCount = 0
+    private var chunkBytes = 0
+    private var maxLevel = 0f
+    private var levelCount = 0
+    private var lastReportAt = 0L
+
     override suspend fun start(history: List<VoiceLiveHistoryMessage>) {
         connected = true
         handlers.onSpeakingChange(false)
-        audioEngine.startCapture(
-            targetSampleRate = captureSampleRate,
-            onChunk = { chunk ->
-                if (!speaking) {
-                    if (utterance.size() == 0) handlers.onUserSpeaking(true)
-                    utterance.write(chunk)
-                }
-            },
-            onMicLevel = ::onLevel,
-        )
+        Log.i(TAG, "start: capture at ${captureSampleRate}Hz, silence ${silenceMs}ms, floor " +
+            "${assembler.lastThreshold}")
+        try {
+            audioEngine.startCapture(
+                targetSampleRate = captureSampleRate,
+                onChunk = { chunk ->
+                    try {
+                        if (!speaking) {
+                            if (utterance.size() == 0) handlers.onUserSpeaking(true)
+                            utterance.write(chunk)
+                        }
+                        chunkCount++
+                        chunkBytes += chunk.size
+                    } catch (e: Exception) {
+                        Log.e(TAG, "onChunk failed", e)
+                    }
+                },
+                onMicLevel = { level ->
+                    try {
+                        onLevel(level)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "onLevel failed — capture thread survived", e)
+                    }
+                },
+            )
+            Log.i(TAG, "capture started")
+        } catch (e: Exception) {
+            Log.e(TAG, "startCapture threw", e)
+            handlers.onError(e.message ?: "microphone unavailable", false)
+            return
+        }
+
+        greeting?.let {
+            Log.i(TAG, "speaking greeting")
+            speak(null, it)
+        }
     }
 
     private fun onLevel(level: Float) {
         handlers.onMicLevel(level)
 
+        levelCount++
+        if (level > maxLevel) maxLevel = level
+        reportIfDue()
+
         if (speaking) {
             // Barge-in: the engine has hardware echo cancellation, so our own voice does not come
             // back through the mic and a level this high is genuinely the user.
             if (level >= bargeInLevel) {
+                Log.i(TAG, "barge-in at $level")
                 audioEngine.flushPlayback()
                 speechJob?.cancel()
                 speechJob = null
@@ -95,11 +141,16 @@ internal class ChainedLiveTransport(
 
         assembler.accept(level)
         when (assembler.poll()) {
-            UtteranceEnded.TooShort -> utterance.reset()
+            UtteranceEnded.TooShort -> {
+                Log.d(TAG, "utterance too short, discarded ${utterance.size()} bytes")
+                utterance.reset()
+            }
 
             UtteranceEnded.Spoken -> {
                 val pcm = utterance.toByteArray()
                 utterance.reset()
+                Log.i(TAG, "utterance closed: ${pcm.size} bytes (threshold " +
+                    "${assembler.lastThreshold})")
                 if (pcm.isNotEmpty()) coroutineScope.launch { submitUtterance(pcm) }
             }
 
@@ -107,26 +158,45 @@ internal class ChainedLiveTransport(
         }
     }
 
+    private fun reportIfDue() {
+        val now = System.currentTimeMillis()
+        if (now - lastReportAt < REPORT_INTERVAL_MS) return
+        lastReportAt = now
+        Log.i(
+            TAG,
+            "mic: chunks=$chunkCount bytes=$chunkBytes levels=$levelCount " +
+                "maxLevel=$maxLevel threshold=${assembler.lastThreshold} speaking=$speaking",
+        )
+    }
+
     /** Transcribe one utterance, then hand it to Hermes exactly as a vendor would. */
     private suspend fun submitUtterance(pcm: ByteArray) {
+        Log.i(TAG, "transcribing ${pcm.size} bytes as $LIVE_CALL_MIME_TYPE")
         val text =
             try {
                 val file = File.createTempFile("live-turn", ".wav")
                 try {
                     file.writeBytes(WavWriter.pcm16Mono(pcm, captureSampleRate))
+                    Log.d(TAG, "wav ${file.length()} bytes -> ${file.absolutePath}")
                     when (val result = voiceNotes.transcribe(file, LIVE_CALL_MIME_TYPE)) {
                         is NetworkResult.Success -> result.data
-                        is NetworkResult.Failure -> ""
+                        is NetworkResult.Failure -> {
+                            Log.e(TAG, "transcription failed: ${result.error}")
+                            ""
+                        }
                     }
                 } finally {
                     file.delete()
                 }
             } catch (e: Exception) {
+                Log.e(TAG, "transcription threw", e)
                 handlers.onError(e.message ?: "transcription failed", false)
                 ""
             }
 
+        Log.i(TAG, "transcript (${text.length} chars): ${text.take(120)}")
         if (text.isBlank()) {
+            Log.w(TAG, "empty transcript — nothing to hand to Hermes")
             handlers.onUserSpeaking(false)
             return
         }
@@ -139,6 +209,7 @@ internal class ChainedLiveTransport(
 
         val delegationId = "chained-${++turn}"
         activeDelegationId = delegationId
+        Log.i(TAG, "delegating $delegationId with ${transcript.size} fragments")
         handlers.onDelegation(delegationId, transcript.toList())
     }
 
@@ -149,6 +220,7 @@ internal class ChainedLiveTransport(
         val text = content.trim()
         if (text.isEmpty() || text == lastSpoken) return
         lastSpoken = text
+        Log.i(TAG, "speak (${text.length} chars): ${text.take(80)}")
 
         val now = System.currentTimeMillis()
         val fragment = LiveTranscriptFragment(LiveSpeaker.ASSISTANT, text, now, now, relayed = true)
@@ -160,23 +232,28 @@ internal class ChainedLiveTransport(
         speechJob?.cancel()
         speechJob =
             coroutineScope.launch {
+                var frames = 0
+                var bytes = 0
                 try {
                     speechFrames(scope, text).collect { frame ->
                         when (frame) {
-                            is SpeechStreamFrame.Audio ->
+                            is SpeechStreamFrame.Audio -> {
+                                frames++
+                                bytes += frame.bytes.size
                                 audioEngine.enqueuePlayback(
                                     frame.bytes.toByteArray(),
                                     onLevel = { level -> handlers.onAssistantLevel(level) },
                                 )
+                            }
 
                             is SpeechStreamFrame.Text -> Unit // captions come from the fragments above
                         }
                     }
+                    Log.i(TAG, "speech stream done: $frames frames, $bytes bytes")
                 } catch (e: Exception) {
+                    Log.e(TAG, "speech stream failed after $frames frames", e)
                     handlers.onError(e.message ?: "speech stream failed", false)
                 } finally {
-                    // The track drains just behind the last frame; a short grace keeps barge-in
-                    // armed for the tail of the utterance instead of disarming at the last byte.
                     speechJob = null
                     speaking = false
                     handlers.onSpeakingChange(false)
@@ -205,7 +282,10 @@ internal class ChainedLiveTransport(
     /** There is no vendor model here to instruct; the delegate's own turn handles all of this. */
     override fun instruct(content: String) = Unit
 
-    override fun setMuted(muted: Boolean) = audioEngine.setMuted(muted)
+    override fun setMuted(muted: Boolean) {
+        Log.i(TAG, "muted=$muted")
+        audioEngine.setMuted(muted)
+    }
 
     override fun dropQueuedSpeech() {
         audioEngine.flushPlayback()
@@ -220,11 +300,23 @@ internal class ChainedLiveTransport(
     override fun userWordsSettled(): Boolean = true
 
     override fun close() {
+        Log.i(
+            TAG,
+            "close: chunks=$chunkCount bytes=$chunkBytes levels=$levelCount maxLevel=$maxLevel",
+        )
         connected = false
         speechJob?.cancel()
         speechJob = null
         speaking = false
         runCatching { audioEngine.stopCapture() }
         runCatching { audioEngine.close() }
+    }
+
+    companion object {
+        const val TAG = "NarusyaLive"
+        private const val REPORT_INTERVAL_MS = 1_000L
+
+        /** Said the moment the call connects, so the out-path is proven before she speaks. */
+        const val DEFAULT_GREETING = "I'm here, love. I'm listening."
     }
 }
