@@ -114,10 +114,15 @@ internal class StreamingSpeechPlayer(
                             while (offset < usable) {
                                 currentCoroutineContext().ensureActive()
                                 val end = minOf(offset + 4096, usable)
-                                // Once any samples are submitted, a failed write must not replay them via REST.
-                                played = true
                                 val pcm = bytes.copyOfRange(offset, end)
+                                // Submit first, THEN claim playback. If the very first write
+                                // fails — dead AudioTrack, lost focus, a device that refuses
+                                // the format — nothing reached the speaker, so the contract
+                                // on SpeechStreamingPlayer.play holds: return false and let the
+                                // REST path speak the message instead of telling the user the
+                                // audio could not be synthesized when it was synthesized fine.
                                 sink.write(pcm)
+                                played = true
                                 onPlaying()
                                 try {
                                     cache?.append(pcm)
