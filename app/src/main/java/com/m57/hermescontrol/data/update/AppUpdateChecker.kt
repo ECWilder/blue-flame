@@ -108,6 +108,13 @@ private fun isEligibleRelease(
     val isRc = version.prerelease.firstOrNull()?.let(RC_IDENTIFIER::matches) == true
     val isStable = version.prerelease.isEmpty() && !release.prerelease
     if (isStable) return true
+    // Fork dev channel. Our own builds are tagged `v<base>-nar.<run>`, and semver
+    // reads `-nar.21` as a prerelease, which this filter rejects. Without this
+    // branch every fork build is invisible to our own updater: the app can never
+    // see an update to the build that ships the updater. Ordering already works
+    // (isNewerVersion compares the numeric `nar.N` identifier), so only
+    // eligibility needs the exception.
+    if (version.prerelease.firstOrNull() == "nar") return true
     return includeReleaseCandidates && isRc
 }
 
