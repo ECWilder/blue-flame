@@ -47,7 +47,7 @@ internal class ChainedLiveTransport(
     private val silenceMs: Int = 900,
     private val minSpeechMs: Int = 250,
     private val frameMs: Int = 20,
-    private val bargeInLevel: Float = 0.18f,
+    private val bargeInLevel: Float = 0.06f,
     private val greeting: String? = DEFAULT_GREETING,
 ) : VoiceLiveTransport {
     override var connected: Boolean = false
