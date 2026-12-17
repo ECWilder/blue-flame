@@ -23,6 +23,40 @@ Two packages, side by side.
 
 ## Built and available (not yet installed)
 
+### Chained live voice, `v5.2.0-nar.23` — 2026-12-17 (PUBLISHED + VERIFIED, not installed)
+
+A live voice call served by our own gateway at last, with no vendor engine: the transport listens,
+transcribes, hands the words to Hermes, and speaks the reply in azelma off the local GPU. The button
+had been hidden by **four independent gates** — see `hermes-mobile-fork-build` for all four and for
+the transcription endpoint contract.
+
+- **Release:** `v5.2.0-nar.23`, published 2026-12-17T08:36:13Z on `Septa-Serpenta-Seraph/hermes-mobile`.
+  Releases land on the **source** repo; querying the build mirror returns nothing.
+- **APK:** `hermes-dev-5.2.0-nar.23.apk` — 93,550,846 bytes,
+  sha256 `7089437992d2434e769b6fb5dd85c8bc179ca86ae85d76792e5599083a9806a4`
+- **Build:** mirror run `50011035208`, `success`; commit `2619bbb8`. This was the first compile of the
+  new transport, done entirely by CI — the local toolchain has no Kotlin compiler at all.
+- **Verified in the shipped binary, not just in the tree:** the downloaded asset re-hashes to the
+  published `SHA256SUMS`, and `ChainedLiveTransport`, `WavWriter` and `UtteranceAssembler` all appear
+  in `classes12.dex`. Probing **nar.21** for `ChainedLiveTransport` reports it missing — the
+  differential proof that the feature is genuinely new here.
+- **Declared identity:** versionName `5.2.0-nar.23-dev`. The fork's debug marker tracks the upstream
+  version it was merged onto; it is no longer the pre-merge `1.0-dev-dev`.
+- Signed by the committed `app/debug.keystore`, so it installs in place over nar.19/21/22.
+
+### Unrecorded v5.2.0 builds, backfilled 2026-12-17
+
+Published but never written down here. Digests read from each release's `SHA256SUMS`:
+
+| tag | published | bytes | sha256 (first 12) |
+|---|---|---|---|
+| `v5.2.0-nar.19` | 2026-12-16T21:31:00Z | 93,534,462 | `3ef2f7f422d8` |
+| `v5.2.0-nar.21` | 2026-12-17T07:50:00Z | 93,534,458 | `f88b12452a0c` |
+| `v5.2.0-nar.22` | 2026-12-17T07:59:32Z | 93,534,462 | `6c160f356a98` |
+| `v5.2.0-nar.23` | 2026-12-17T08:36:13Z | 93,550,846 | `7089437992d2` |
+
+nar.19 and nar.22 share a byte count exactly and still differ in digest — size is not identity.
+
 ### Assistant capture, build b4 — 2026-12-15 (STAGED + VERIFIED, awaiting an install test)
 
 Three faults stacked, each invisible under the one before it. Full write-up:
@@ -147,7 +181,7 @@ Three faults stacked, each invisible under the one before it. Full write-up:
   only reaches it via a push, so compile-checking new code requires a window where
   Adora is present.
 
-### v5.1.1 fork debug — current, built 2026-12-14 (release publish pending)
+### v5.1.1 fork debug — superseded by the v5.2.0-nar.* builds (kept for history), built 2026-12-14
 
 - **Version:** `1.0-dev-dev`, package `com.m57.hermescontrol.dev` (installs
   alongside the production app, does not overwrite it)
