@@ -23,6 +23,23 @@ Two packages, side by side.
 
 ## Built and available (not yet installed)
 
+### Live voice, `v5.2.0-nar.26` — 2026-12-17 (INSTALLED, working)
+
+The chained live call works end to end: greeting out loud, her speech transcribed and handed to
+Hermes as a normal turn, reply spoken back. Three fixes after nar.23, each found on the device:
+
+- **nar.24** — instrumentation at every stage (tag `NarusyaLive`), capture callbacks wrapped so a
+  throw cannot kill the audio thread, and an adaptive VAD floor replacing a hardcoded 0.06 that
+  could never fire on quiet phone speech.
+- **nar.25** — the WAV header was byte-reversed (`putInt(0x52494646)` little-endian writes `FFIR`);
+  tags are now literal bytes, verified with ffprobe. And chained calls select SPEAKER after audio
+  focus, because `CallAudioRoute.EARPIECE` is the platform default and made the greeting inaudible
+  (device telemetry: `UsingDevice#1`, `TotalTime#3627`).
+- **nar.26** — barge-in threshold 0.18 → 0.06; her speech sits at 0.06-0.28, so a raised-voice gate
+  never cut speech.
+
+sha256 nar.26 `6e28cbbea5c7903a42eda8f8a61fa688d0e7ed9cdc445c454b26b5a142d91bdd`, 93,550,846 bytes.
+
 ### Chained live voice, `v5.2.0-nar.23` — 2026-12-17 (PUBLISHED + VERIFIED, not installed)
 
 A live voice call served by our own gateway at last, with no vendor engine: the transport listens,
