@@ -61,7 +61,10 @@ android {
             // the same signature across machines and CI runs. CI runners use
             // an ephemeral default debug keystore otherwise, which makes every
             // CI debug APK uninstallable over a previously installed build.
-            storeFile = file("debug.keystore")
+            // Blue Flame: our own debug key, not the one committed to her public repo.
+            // Same alias/passwords as the conventional debug identity; the certificate is ours
+            // (SHA-256 DF:5B:86:AB:9A:2F:67:B4:97:D4:E7:2D:87:6D:30:79:EC:2C:6F:48:81:47:EA:8B:3D:D1:CF:B8:AD:2D:C9:E0).
+            storeFile = file("cyclo-debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -70,8 +73,9 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".dev"
-            versionNameSuffix = "-dev"
+            // Blue Flame installs BESIDE Nar's build on the same phone; never over it.
+            applicationIdSuffix = ".cyclo"
+            versionNameSuffix = ""
 
         }
 

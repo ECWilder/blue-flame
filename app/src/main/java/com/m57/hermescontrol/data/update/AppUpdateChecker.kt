@@ -174,7 +174,7 @@ fun isReleaseCandidateVersion(tag: String): Boolean =
  */
 open class AppUpdateChecker(
     private val client: OkHttpClient = OkHttpProvider.external,
-    private val apiBaseUrl: String = "https://api.github.com/repos/Septa-Serpenta-Seraph/hermes-mobile",
+    private val apiBaseUrl: String = "https://api.github.com/repos/ECWilder/blue-flame",
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val metadataTtlMs: Long = 60_000L,
 ) {
