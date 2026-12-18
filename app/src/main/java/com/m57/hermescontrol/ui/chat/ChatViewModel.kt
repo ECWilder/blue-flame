@@ -668,6 +668,12 @@ class ChatViewModel(
 
     fun startLiveCall(engineOverride: VoiceLiveMode? = null) = voiceLiveDelegate.startCall(engineOverride)
 
+    /**
+     * The system assistant gesture asked for a live call. Separate from [startLiveCall] because it
+     * may arrive before engine status is known; the delegate remembers it and starts when ready.
+     */
+    fun consumeAssistantLiveCallRequest() = voiceLiveDelegate.startCallFromAssistantGesture()
+
     fun endLiveCall() = voiceLiveDelegate.endCall("user_hangup")
 
     fun toggleLiveCallMute() = voiceLiveDelegate.toggleMute()

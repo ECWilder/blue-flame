@@ -127,6 +127,13 @@ class ChatVoiceLiveDelegate(
     private var tickerJob: Job? = null
     private var audioRouteJob: Job? = null
 
+    /**
+     * The assistant gesture asked for a call before the live-engine status was known. Fulfilled once
+     * by [refreshStatus]. One-shot: cleared whether or not the call actually starts, so a failed
+     * fetch cannot leave a stale request that fires on some later status refresh.
+     */
+    private var pendingAssistantCall = false
+
     val currentDelegationGeneration: Long
         get() = delegationGen.get()
 
@@ -142,6 +149,12 @@ class ChatVoiceLiveDelegate(
                     if (resolved in VoiceLiveMode.PREWARMABLE && normalized.statusOf(resolved)?.available == true) {
                         grantCache.prewarm(targetScope, resolved, historyProvider(), coroutineScope)
                     }
+                    // A gesture that fired before status arrived is honoured here, once, now that
+                    // there is an engine to start with.
+                    if (pendingAssistantCall) {
+                        pendingAssistantCall = false
+                        startCall()
+                    }
                 }
 
                 is NetworkResult.Failure -> {
@@ -149,6 +162,23 @@ class ChatVoiceLiveDelegate(
                     _status.value = null
                 }
             }
+        }
+    }
+
+    /**
+     * Start a call because the assistant gesture asked for one.
+     *
+     * Unlike a manual tap, this can arrive before the live-engine status has been fetched — the
+     * gesture opens the app cold. Rather than silently doing nothing (which would look exactly like
+     * the feature being broken), remember the request and let [refreshStatus] fulfil it. If status is
+     * already known, start immediately.
+     */
+    fun startCallFromAssistantGesture() {
+        if (_status.value?.activeLiveEngine?.isCallable == true) {
+            startCall()
+        } else {
+            pendingAssistantCall = true
+            refreshStatus()
         }
     }
 

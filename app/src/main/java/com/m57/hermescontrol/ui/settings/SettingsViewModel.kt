@@ -16,6 +16,7 @@ import com.m57.hermescontrol.data.remote.safeApiCall
 import com.m57.hermescontrol.data.session.ProfileSwitchCoordinator
 import com.m57.hermescontrol.data.session.SessionAttentionStore
 import com.m57.hermescontrol.data.tunnel.SshTunnelController
+import com.m57.hermescontrol.assistant.AssistantGestureAction
 import com.m57.hermescontrol.data.ws.HermesWsClient
 import com.m57.hermescontrol.theme.ThemePreference
 import com.m57.hermescontrol.theme.ThemePreset
@@ -35,6 +36,7 @@ data class SettingsUiState(
     val token: String = "",
     val autoReconnect: Boolean = true,
     val restoreLastSession: Boolean = false,
+    val assistantGestureAction: AssistantGestureAction = AssistantGestureAction.RESUME_AND_CALL,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val useDynamicColors: Boolean = false,
     val themePreset: ThemePreset = ThemePreset.DEFAULT,
@@ -93,6 +95,7 @@ class SettingsViewModel(
         val token = AuthManager.getToken() ?: ""
         val autoReconnect = AuthManager.isAutoReconnect()
         val restoreLastSession = AuthManager.isRestoreLastSession()
+        val assistantGestureAction = AuthManager.getAssistantGestureAction()
         val themePreference = AuthManager.getThemePreference()
         val useDynamicColors = AuthManager.isUseDynamicColors()
         val themePreset = AuthManager.getThemePreset()
@@ -127,6 +130,7 @@ class SettingsViewModel(
                 token = token,
                 autoReconnect = autoReconnect,
                 restoreLastSession = restoreLastSession,
+                assistantGestureAction = assistantGestureAction,
                 themePreference = themePreference,
                 useDynamicColors = useDynamicColors,
                 themePreset = themePreset,
@@ -329,6 +333,11 @@ class SettingsViewModel(
     fun onRestoreLastSessionChange(enabled: Boolean) {
         _uiState.update { it.copy(restoreLastSession = enabled, isSaved = false) }
         AuthManager.setRestoreLastSession(enabled)
+    }
+
+    fun onAssistantGestureActionChange(action: AssistantGestureAction) {
+        _uiState.update { it.copy(assistantGestureAction = action, isSaved = false) }
+        AuthManager.setAssistantGestureAction(action)
     }
 
     fun onThemeChange(theme: ThemePreference) {

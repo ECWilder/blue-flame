@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import com.m57.hermescontrol.assistant.AssistantGestureAction
 import com.m57.hermescontrol.data.config.ConnectionProfile
 import com.m57.hermescontrol.data.config.ServerStore
 import com.m57.hermescontrol.data.config.ServerStoreMigration
@@ -936,6 +937,19 @@ object AuthManager {
 
     fun setRestoreLastSession(enabled: Boolean) {
         serverStore.update { it.copy(restoreLastSession = enabled) }
+    }
+
+    /**
+     * What the system assistant gesture does. Unknown or absent values fall back to the default
+     * rather than throwing, so a choice saved by a newer build cannot leave the gesture dead.
+     */
+    fun getAssistantGestureAction(): AssistantGestureAction =
+        runCatching {
+            AssistantGestureAction.valueOf(serverStore.getLatestState().assistantGestureAction)
+        }.getOrDefault(AssistantGestureAction.RESUME_AND_CALL)
+
+    fun setAssistantGestureAction(action: AssistantGestureAction) {
+        serverStore.update { it.copy(assistantGestureAction = action.name) }
     }
 
     fun getLastOpenedSessionId(): String? = serverStore.getLatestState().lastOpenedSessionIds[currentSessionScopeKey()]

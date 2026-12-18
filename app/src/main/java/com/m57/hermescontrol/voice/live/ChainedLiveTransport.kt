@@ -9,6 +9,7 @@ import com.m57.hermescontrol.data.repository.VoiceNoteRepository
 import com.m57.hermescontrol.ui.chat.components.GatewaySpeechConnection
 import com.m57.hermescontrol.ui.chat.components.SpeechStreamFrame
 import com.m57.hermescontrol.voice.audio.LiveAudioEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -48,9 +49,11 @@ internal class ChainedLiveTransport(
     private val minSpeechMs: Int = 250,
     private val frameMs: Int = 20,
     private val bargeInLevel: Float = 0.06f,
-    /** Frames above [bargeInLevel] before barge-in fires. One frame is not enough — a cough, a door,
-     *  or the tail of our own echo would otherwise cut a reply off mid-sentence. */
-    private val bargeInFrames: Int = 8,
+    /** How long her voice must stay above [bargeInLevel] before barge-in fires. One frame is not
+     *  enough — a cough, a door, or the tail of our own echo would otherwise cut a reply off
+     *  mid-sentence. Expressed as wall-clock ms so the behaviour is identical on devices whose
+     *  capture cadence differs from [frameMs]. */
+    private val bargeInHoldMs: Int = 160,
     private val greeting: String? = DEFAULT_GREETING,
 ) : VoiceLiveTransport {
     override var connected: Boolean = false
@@ -134,10 +137,20 @@ internal class ChainedLiveTransport(
             // cough, a door, or our own echo leaking past the AEC ended the message mid-sentence.
             // Requiring a run of frames (~160 ms at 20 ms/frame) costs almost nothing in
             // responsiveness and removes the false trips entirely.
+            //
+            // This only works because the mic keeps delivering levels while we speak: `onMicLevel`
+            // is driven by the capture callback for every frame, speaking or not. The audio *chunks*
+            // are dropped during playback (see `onChunk`) so our own voice is never submitted as hers
+            // — the level meter and the utterance buffer are fed from the same callback but consumed
+            // differently, and the bar is well above our own TTS bleed past the AEC.
             if (level >= bargeInLevel) {
                 bargeInRun++
-                if (bargeInRun >= bargeInFrames) {
-                    Log.i(TAG, "barge-in after $bargeInRun frames at $level")
+                // The run is measured in wall-clock, not raw frame count: some devices deliver
+                // levels at a different cadence than the capture frame rate, and a hard frame count
+                // would then mean a different amount of real audio on each phone.
+                val elapsedMs = bargeInRun * frameMs
+                if (elapsedMs >= bargeInHoldMs) {
+                    Log.i(TAG, "barge-in after $bargeInRun frames (~${elapsedMs}ms) at $level")
                     bargeInRun = 0
                     audioEngine.flushPlayback()
                     speechJob?.cancel()
@@ -264,6 +277,12 @@ internal class ChainedLiveTransport(
                         }
                     }
                     Log.i(TAG, "speech stream done: $frames frames, $bytes bytes")
+                } catch (e: CancellationException) {
+                    // Expected: a barge-in, a new reply replacing this one, or a status note arriving
+                    // mid-speech all cancel this job. That is the design, not a fault — surfacing it as
+                    // an error put a raw "StandaloneCoroutine was cancelled" in front of her.
+                    Log.i(TAG, "speech stream cancelled after $frames frames (${e.message})")
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "speech stream failed after $frames frames", e)
                     handlers.onError(e.message ?: "speech stream failed", false)

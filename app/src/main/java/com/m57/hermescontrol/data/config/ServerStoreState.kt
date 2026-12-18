@@ -16,6 +16,11 @@ data class ServerStoreState(
     val baseUrl: String? = null,
     val autoReconnect: Boolean = true,
     val restoreLastSession: Boolean = false,
+    /**
+     * What the system assistant gesture does (long-press Home / corner swipe). Stored as the enum
+     * name rather than an ordinal so reordering the enum never silently changes a saved choice.
+     */
+    val assistantGestureAction: String = "RESUME_AND_CALL",
     val lastOpenedSessionIds: Map<String, String> = emptyMap(),
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val useDynamicColors: Boolean = false,

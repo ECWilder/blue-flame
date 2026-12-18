@@ -440,9 +440,69 @@ class AssistantSession(
             return
         }
 
-        // The panel is the launch TARGET for the power hold: that gesture opens a voice UI, not a
-        // session-targeted action and its extras still ride along unchanged — the panel reads the
-        // session id out of them, and they are the same pair a notification reply uses.
+        // The gesture's behaviour is a user choice, not a constant. Read it here rather than at build
+        // time so changing it in Settings takes effect on the next invocation with no rebuild.
+        when (AuthManager.getAssistantGestureAction()) {
+            AssistantGestureAction.OPEN_LAST_SESSION -> {
+                // Deliberately touch no audio: park the screen text and open the chat exactly as the
+                // non-voice gesture does. The difference is only that a screen capture was allowed.
+                stageBlockForComposer()
+                launchChat()
+                CaptureReporter.report(context, "gesture: open last session (no microphone)")
+                return
+            }
+
+            AssistantGestureAction.ASK_PANEL -> {
+                launchVoicePanel()
+                return
+            }
+
+            AssistantGestureAction.RESUME_AND_CALL,
+            AssistantGestureAction.NEW_CALL,
+            -> {
+                val startNew = AuthManager.getAssistantGestureAction() == AssistantGestureAction.NEW_CALL
+                launchLiveCall(startInNewSession = startNew)
+                return
+            }
+        }
+    }
+
+    /**
+     * Open the chat on a session and start the live call inside it.
+     *
+     * [startInNewSession] false (the default action) resumes whatever chat was last open; true starts
+     * a fresh session. Both land in the same place: [MainActivity] with an extra that tells the chat
+     * screen to open a live call once the session is showing. Doing it this way — rather than starting
+     * the call here — keeps the call inside the chat screen's own lifecycle, so its audio focus,
+     * mute state and hang-up all behave exactly as the in-chat call button does.
+     */
+    private fun launchLiveCall(startInNewSession: Boolean) {
+        val sessionId = AuthManager.getLastOpenedSessionId()
+        val scope = replyNotificationScopeId()
+        val intent = Intent(context, MainActivity::class.java)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        intent.action = MainActivity.ACTION_ASSISTANT_START_LIVE_CALL
+        intent.putExtra(MainActivity.EXTRA_ASSISTANT_NEW_SESSION, startInNewSession)
+        if (!startInNewSession && !sessionId.isNullOrBlank() && !scope.isNullOrBlank()) {
+            intent.putExtra(NotificationReplyReceiver.EXTRA_SESSION_ID, sessionId)
+            intent.putExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID, scope)
+            CaptureReporter.report(context, "gesture: live call on the last chat session")
+        } else {
+            CaptureReporter.report(context, "gesture: live call in a new session")
+        }
+        try {
+            context.startActivity(intent)
+        } catch (t: Throwable) {
+            // A launch that cannot happen must not lose the screen text with it.
+            Log.e(TAG, "live call launch failed", t)
+            CaptureReporter.report(context, "live call launch failed: ${t::class.simpleName}")
+            stageBlockForComposer()
+            launchChat()
+        }
+    }
+
+    /** The one-shot question panel, kept as an explicit option and as a fallback. */
+    private fun launchVoicePanel() {
         val sessionId = AuthManager.getLastOpenedSessionId()
         val scope = replyNotificationScopeId()
         val intent = Intent(context, VoiceAssistantActivity::class.java)

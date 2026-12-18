@@ -102,6 +102,18 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_KANBAN_BOARD = "com.m57.hermescontrol.EXTRA_KANBAN_BOARD"
         const val EXTRA_KANBAN_TASK = "com.m57.hermescontrol.EXTRA_KANBAN_TASK"
         const val ACTION_NEW_CHAT_FROM_TILE = "com.m57.hermescontrol.ACTION_NEW_CHAT_FROM_TILE"
+
+        /**
+         * The assistant gesture asking for a live call. Carries [EXTRA_ASSISTANT_NEW_SESSION] and,
+         * unless that is true, the same session/scope pair the notification-reply actions use.
+         * Internal: it is stamped only by our own [AssistantSession], never by a foreign app.
+         */
+        internal const val ACTION_ASSISTANT_START_LIVE_CALL =
+            "com.m57.hermescontrol.ACTION_ASSISTANT_START_LIVE_CALL"
+
+        /** With [ACTION_ASSISTANT_START_LIVE_CALL]: start a fresh session instead of resuming. */
+        internal const val EXTRA_ASSISTANT_NEW_SESSION =
+            "com.m57.hermescontrol.EXTRA_ASSISTANT_NEW_SESSION"
         private const val STATE_PENDING_TILE = "pending_new_chat_tile"
     }
 
@@ -486,6 +498,32 @@ class MainActivity : ComponentActivity() {
                         if (scope == replyNotificationScopeId()) {
                             NavigationController.openChatSessionFromNotification(sessionId)
                         }
+                    }
+                }
+            }
+
+            ACTION_ASSISTANT_START_LIVE_CALL -> {
+                val startNew = intent.getBooleanExtra(EXTRA_ASSISTANT_NEW_SESSION, false)
+                val scope = intent.getStringExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID)
+                val sessionId = intent.getStringExtra(NotificationReplyReceiver.EXTRA_SESSION_ID)
+                intent.action = null
+                intent.removeExtra(EXTRA_ASSISTANT_NEW_SESSION)
+                intent.removeExtra(ReplyNotificationTracker.EXTRA_SCOPE_ID)
+                intent.removeExtra(NotificationReplyReceiver.EXTRA_SESSION_ID)
+                lifecycleScope.launch {
+                    AuthManager.initializationState.first { it == AuthManager.InitializationState.Ready }
+                    val resume =
+                        !startNew && !scope.isNullOrBlank() && !sessionId.isNullOrBlank() &&
+                            scope == replyNotificationScopeId()
+                    if (resume) {
+                        NavigationController.openChatSessionFromNotification(
+                            sessionId!!,
+                            startLiveCall = true,
+                        )
+                    } else {
+                        // New session, or we could not trust the one we were handed: start a fresh
+                        // chat and open the call in it. Either way the gesture ends in a live call.
+                        NavigationController.openNewChatWithLiveCall()
                     }
                 }
             }

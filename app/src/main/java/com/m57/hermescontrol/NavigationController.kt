@@ -17,6 +17,11 @@ data class PendingChatNavigation(
     val requestId: Long,
     val scope: DataScope? = null,
     val readOnly: Boolean = false,
+    /**
+     * Open a live voice call once this session is on screen. Set by the assistant gesture; the chat
+     * screen consumes it exactly once, so a later manual navigation never re-opens a call.
+     */
+    val startLiveCall: Boolean = false,
 )
 
 internal data class PendingCronNavigation(
@@ -35,6 +40,8 @@ data class PendingNewChatNavigation(
     val fromTile: Boolean = false,
     val scope: DataScope? = null,
     internal val canStart: () -> Boolean = { true },
+    /** Open a live call once the new session is showing. Set by the assistant gesture. */
+    val startLiveCall: Boolean = false,
 ) {
     val protectsDraft: Boolean get() = fromTile || scope != null
 }
@@ -193,10 +200,32 @@ object NavigationController {
         if (pendingDetachedReply == target) pendingDetachedReply = null
     }
 
-    fun openChatSessionFromNotification(sessionId: String) {
+    fun openChatSessionFromNotification(
+        sessionId: String,
+        startLiveCall: Boolean = false,
+    ) {
         // A notification open is not a list navigation: back keeps the classic
         // root-chat exit flow.
-        queueChatNavigation(sessionId, scrollToBottom = true, returnToList = false)
+        queueChatNavigation(
+            sessionId,
+            scrollToBottom = true,
+            returnToList = false,
+            startLiveCall = startLiveCall,
+        )
+    }
+
+    /**
+     * The assistant gesture's "new call" path: a fresh chat that opens a live call as soon as it is
+     * showing. Mirrors [openNewChat], with the live-call flag riding the same pending navigation.
+     */
+    fun openNewChatWithLiveCall() {
+        pendingChatNavigation = null
+        pendingNewChatNavigation =
+            PendingNewChatNavigation(
+                requestId = ++nextNewChatNavigationRequestId,
+                startLiveCall = true,
+            )
+        navigateTo(ChatScreen)
     }
 
     fun openChatSessionFromShortcut(
@@ -239,6 +268,7 @@ object NavigationController {
         returnToList: Boolean,
         scope: DataScope? = null,
         readOnly: Boolean = false,
+        startLiveCall: Boolean = false,
     ) {
         if (sessionId.isBlank()) return
         pendingNewChatNavigation = null
@@ -258,6 +288,7 @@ object NavigationController {
                 requestId = ++nextChatNavigationRequestId,
                 scope = scope,
                 readOnly = readOnly,
+                startLiveCall = startLiveCall,
             )
         navigateTo(ChatScreen)
         // Set after navigateTo so the reset itself does not disarm the return.

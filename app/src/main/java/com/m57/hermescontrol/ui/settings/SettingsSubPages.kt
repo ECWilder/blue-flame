@@ -51,6 +51,7 @@ import com.m57.hermescontrol.ui.common.NavIcon
 import com.m57.hermescontrol.ui.common.SshTunnelButton
 import com.m57.hermescontrol.ui.settings.components.AboutSection
 import com.m57.hermescontrol.ui.settings.components.AppearanceSection
+import com.m57.hermescontrol.ui.settings.components.AssistantGestureSection
 import com.m57.hermescontrol.ui.settings.components.BehaviorSection
 import com.m57.hermescontrol.ui.settings.components.ChatSection
 import com.m57.hermescontrol.ui.settings.components.ConnectionSection
@@ -453,6 +454,13 @@ internal fun SettingsBehaviorPage(
                     onKeepConnectedInBackgroundChange = viewModel::onKeepConnectedInBackgroundChange,
                     restoreLastSession = state.restoreLastSession,
                     onRestoreLastSessionChange = viewModel::onRestoreLastSessionChange,
+                )
+            }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SettingsGroupHeader(title = stringResource(R.string.settings_behavior_group_assistant))
+                AssistantGestureSection(
+                    action = state.assistantGestureAction,
+                    onActionChange = viewModel::onAssistantGestureActionChange,
                 )
             }
         }

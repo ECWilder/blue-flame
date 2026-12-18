@@ -105,6 +105,12 @@ fun ChatLifecycleEffects(
             if (!canStart(newChatRequest)) return@LaunchedEffect
             if (newChatRequest.protectsDraft) onClearDraft()
             viewModel.startNewChat(newChatRequest.project)
+            if (newChatRequest.startLiveCall) {
+                // The assistant gesture asked for a call. startNewChat has already switched the
+                // session; the delegate holds the call until the chat is connected, so this is safe
+                // to ask for immediately.
+                viewModel.consumeAssistantLiveCallRequest()
+            }
             return@LaunchedEffect
         }
         // A shortcut may have waited for the socket while its server/profile was switched (#1602).
@@ -115,6 +121,9 @@ fun ChatLifecycleEffects(
         }
         if (request?.scrollToBottom == true) {
             scrollController.jumpToBottom(animated = false)
+        }
+        if (request?.startLiveCall == true) {
+            viewModel.consumeAssistantLiveCallRequest()
         }
     }
 
