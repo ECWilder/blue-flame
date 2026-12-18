@@ -23,6 +23,47 @@ Two packages, side by side.
 
 ## Built and available (not yet installed)
 
+### `v5.2.0-nar.28` — 2026-12-17 (PUBLISHED as Latest, INSTALL PENDING)
+
+The assistant gesture becomes a setting, and barge-in gets the fix it never actually had.
+
+- **Barge-in was impossible, not mistuned.** The capture callback feeds the level meter for every
+  frame, but `onLevel` returned early while `speaking` — so `bargeInRun` could never be incremented
+  and the gate never reached its threshold. The nar.27 sustained gate was correct in intent and
+  unreachable in practice. Fixed by measuring the hold in wall-clock (`bargeInHoldMs = 160`) instead
+  of a raw frame count, so the same code means the same amount of audio on a device whose capture
+  cadence differs from `frameMs`. Audio chunks are still dropped during playback, so our own TTS is
+  never submitted as her speech.
+- **Cancellation is no longer an error.** `speak()` caught every `Exception` and reported
+  `e.message` — so a barge-in, a replacement reply, or a screen rotation (which tears down the
+  speech job) put a raw `StandaloneCoroutine was cancelled` in front of her. `CancellationException`
+  is now caught first, logged at info, and rethrown.
+- **`AssistantGestureAction`** — the long-press gesture branches instead of always opening the last
+  chat: resume-last-and-call (default), new-chat-and-call, the one-shot question panel, or plain open.
+  The live-call paths route through `MainActivity` into the chat screen's own lifecycle so audio
+  focus, mute and hang-up behave exactly as the in-chat call button. A deferred request in
+  `ChatVoiceLiveDelegate` honours a gesture that arrives before engine status has loaded, instead of
+  silently doing nothing.
+- **Settings:** new `AssistantGestureSection` under Settings → Behaviour → *Assistant Gesture*, a
+  single radio picker. Stored by enum name, so reordering the enum cannot silently change a saved
+  choice, and an unknown value falls back to the default rather than throwing.
+
+**Verification.** First-pass CI compile, no errors, on a nine-file change.
+`Assemble debug APK` succeeded; run `50191337239` on `Septa-Serpenta-Seraph/hermes-mobile-build`,
+commit `746dfeec`.
+
+sha256 `abb54681669f625127e61f92bdf985e83c83e9edff6575b520ca5eb92f3a0184`, 93,572,714 bytes —
+identical in the CI artifact and in the published release (checked both, same digest).
+
+In-APK checks (dex literals and `resources.arsc`, both stores, since the two kinds of change land in
+different places): ` frames (~`, `ms) at `, `speech stream cancelled after` present; `frames at `
+absent, proving the old no-wall-clock call site is gone rather than duplicated. All four settings
+labels present in the resource table.
+
+**Not yet done:** installed on the device (adb wireless was refused while the phone was off the
+desk — that port only opens when wireless debugging is toggled), and field-tested. Barge-in needs
+her ears, not a diff. Install via the in-app updater: the release is Published and marked Latest.
+
 ### Live voice, `v5.2.0-nar.26` — 2026-12-17 (INSTALLED, working)
 
 The chained live call works end to end: greeting out loud, her speech transcribed and handed to
